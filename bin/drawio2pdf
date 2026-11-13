@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Wrapper script managed by uv (.venv with --system-site-packages)
+set -e
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
+if [ ! -d "$DIR/.venv" ] && command -v uv >/dev/null 2>&1; then
+    uv venv --system-site-packages "$DIR/.venv"
+fi
+
+if command -v uv >/dev/null 2>&1; then
+    PYTHONPATH="$DIR" exec uv run --directory "$DIR" --no-sync python -m drawio_renderer "$@"
+else
+    PYTHONPATH="$DIR" exec "$DIR/.venv/bin/python" -m drawio_renderer "$@"
+fi

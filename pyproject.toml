@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "drawio-pdf-renderer"
+version = "1.1.0"
+description = "High-fidelity mathematical vector PDF renderer for Draw.io diagrams using PangoCairo"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "Skywalker Team" }
+]
+keywords = ["drawio", "diagrams", "pdf", "latex", "mathjax", "cairo", "pango", "uv"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
+# System C bindings (pycairo, PyGObject/PangoCairo) are inherited via `uv venv --system-site-packages`
+dependencies = []
+
+[project.scripts]
+drawio2pdf = "drawio_renderer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["drawio_renderer*"]
+
+[tool.uv]
+package = false
