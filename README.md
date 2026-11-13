@@ -50,9 +50,10 @@ cd drawio-pdf-renderer
 # 2. 创建带系统 C 绑定桥接的虚拟环境（关键：--system-site-packages）
 uv venv --system-site-packages
 
-# 3. 同步 / 生成本地锁文件（依赖已在 pyproject.toml 中声明为空，
-#    C 绑定来自系统；此步保证 uv.lock 与环境一致）
+# 3. 生成本地锁文件（运行时依赖为空，C 绑定来自系统）
 uv lock
+
+# 4. 构建并安装本项目到 .venv，生成 `drawio2pdf` 命令（首次约十余秒）
 uv sync
 ```
 
@@ -67,12 +68,12 @@ from gi.repository import PangoCairo; print('PangoCairo OK')"
 
 ## 快速使用
 
-以下命令均在本仓库根目录执行；也可使用包装脚本 `./bin/drawio2pdf`（自动定位仓库、自动补建 `.venv`，可在任意目录调用）。
+以下命令均在本仓库根目录执行。推荐用 `uv run drawio2pdf ...`（`uv sync` 之后可用，自动使用项目 `.venv`）；也可用包装脚本 `./bin/drawio2pdf`（自带仓库定位与 `.venv` 补建，可在任意目录调用，无需先 `uv sync`）。
 
 ### 1. 单个图纸转换为矢量 PDF
 
 ```bash
-uv run python -m drawio_renderer convert input.drawio -o output.pdf
+uv run drawio2pdf convert input.drawio -o output.pdf
 # 或
 ./bin/drawio2pdf convert input.drawio -o output.pdf
 ```
@@ -82,24 +83,26 @@ uv run python -m drawio_renderer convert input.drawio -o output.pdf
 ### 2. 批量转换目录下所有图纸并做零交叉校验
 
 ```bash
+uv run drawio2pdf batch ./docs --check
+# 或
 ./bin/drawio2pdf batch ./docs --check
 ```
 
 ### 3. 单独检测图纸是否存在连线交叉
 
 ```bash
-./bin/drawio2pdf check input.drawio
+uv run drawio2pdf check input.drawio
 ```
 
 ### 4. 一键生成、零交叉检验并渲染 Skywalker 核心设计图
 
 ```bash
-./bin/drawio2pdf skywalker ./docs
+uv run drawio2pdf skywalker ./docs
 ```
 
 `skywalker` 子命令会在目标目录下生成两张内置核心设计图的 `.drawio` 文件，逐一校验平面性并输出同名 `.pdf`；任一图纸存在交叉时以非零状态码退出。
 
-> 若不在仓库根目录，可用 `uv run --directory /path/to/drawio-pdf-renderer python -m drawio_renderer ...`，或直接用 `/path/to/drawio-pdf-renderer/bin/drawio2pdf`。
+> 若不在仓库根目录，可用 `uv run --directory /path/to/drawio-pdf-renderer drawio2pdf ...`，或直接用 `/path/to/drawio-pdf-renderer/bin/drawio2pdf`。未执行 `uv sync` 时也可用 `uv run python -m drawio_renderer ...`。
 
 ---
 
@@ -134,6 +137,7 @@ drawio-pdf-renderer/
 
 ## 常见问题
 
+- **`uv run drawio2pdf` 提示 command not found**：还没 `uv sync`（本项目未安装），执行一次即可，或改用 `./bin/drawio2pdf`。
 - **`ModuleNotFoundError: No module named 'gi'` / `cairo`**：系统未安装 `python3-gi`、`python3-cairo`，或 `.venv` 不是用 `--system-site-packages` 创建的。删除 `.venv` 后按上文重建。
 - **中文显示为方块**：未安装 `fonts-noto-cjk`。
 - **公式回退为普通文本**：检查 `\(` / `\)` 定界符与反斜杠是否被 XML 转义。

@@ -31,4 +31,4 @@ where = ["."]
 include = ["drawio_renderer*"]
 
 [tool.uv]
-package = false
+package = true
