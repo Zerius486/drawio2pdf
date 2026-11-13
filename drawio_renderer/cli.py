@@ -47,7 +47,7 @@ def main():
         "skywalker",
         help="Generate, verify (zero-crossing), and render the 2 core Skywalker diagrams (.drawio + .pdf)."
     )
-    sky_p.add_argument("docs_dir", help="Target docs directory (e.g. /home/zerius/Projects/h7_framework/docs).")
+    sky_p.add_argument("docs_dir", help="Target docs directory (e.g. ./docs).")
     sky_p.add_argument("--font", default="Noto Sans CJK SC", help="Primary font family.")
 
     args = parser.parse_args()

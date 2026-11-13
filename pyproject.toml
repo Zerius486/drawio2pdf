@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,13 +9,16 @@ description = "High-fidelity mathematical vector PDF renderer for Draw.io diagra
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [
-    { name = "Skywalker Team" }
+    { name = "Daoqingfeng Cai", email = "cdqf486@nuaa.edu.cn" }
 ]
+license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["drawio", "diagrams", "pdf", "latex", "mathjax", "cairo", "pango", "uv"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: POSIX :: Linux",
     "Topic :: Scientific/Engineering :: Visualization",
+    "Topic :: Text Processing :: Markup :: LaTeX",
 ]
 # System C bindings (pycairo, PyGObject/PangoCairo) are inherited via `uv venv --system-site-packages`
 dependencies = []
