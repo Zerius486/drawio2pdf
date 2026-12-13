@@ -3,8 +3,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "drawio-pdf-renderer"
-version = "1.1.0"
+name = "drawio2pdf"
+version = "1.1.1"
 description = "High-fidelity mathematical vector PDF renderer for Draw.io diagrams using PangoCairo"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -22,6 +22,11 @@ classifiers = [
 ]
 # System C bindings (pycairo, PyGObject/PangoCairo) are inherited via `uv venv --system-site-packages`
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Zerius486/drawio2pdf"
+Repository = "https://github.com/Zerius486/drawio2pdf"
+Issues = "https://github.com/Zerius486/drawio2pdf/issues"
 
 [project.scripts]
 drawio2pdf = "drawio_renderer.cli:main"

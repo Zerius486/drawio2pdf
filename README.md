@@ -1,4 +1,4 @@
-# Draw.io 高保真数学矢量 PDF 渲染器 (drawio-pdf-renderer)
+# Draw.io 高保真数学矢量 PDF 渲染器 (drawio2pdf)
 
 基于 Linux 现代化排版栈（`PangoCairo` + `DejaVu Serif` 数学衬线体 + `Noto Sans CJK SC`）构建的独立工程工具，使用 **`uv`** 进行环境与项目管理，专门用于将带有 LaTeX 数学公式和中文说明的 Draw.io (`.drawio` / `.xml`) 图纸直接渲染导出为出版级、纯矢量的 PDF 文档。
 
@@ -44,8 +44,8 @@ sudo apt install -y python3-gi python3-cairo gir1.2-pango-1.0 \
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/Zerius486/drawio-pdf-renderer.git
-cd drawio-pdf-renderer
+git clone https://github.com/Zerius486/drawio2pdf.git
+cd drawio2pdf
 
 # 2. 创建带系统 C 绑定桥接的虚拟环境（关键：--system-site-packages）
 uv venv --system-site-packages
@@ -102,7 +102,7 @@ uv run drawio2pdf skywalker ./docs
 
 `skywalker` 子命令会在目标目录下生成两张内置核心设计图的 `.drawio` 文件，逐一校验平面性并输出同名 `.pdf`；任一图纸存在交叉时以非零状态码退出。
 
-> 若不在仓库根目录，可用 `uv run --directory /path/to/drawio-pdf-renderer drawio2pdf ...`，或直接用 `/path/to/drawio-pdf-renderer/bin/drawio2pdf`。未执行 `uv sync` 时也可用 `uv run python -m drawio_renderer ...`。
+> 若不在仓库根目录，可用 `uv run --directory /path/to/drawio2pdf drawio2pdf ...`，或直接用 `/path/to/drawio2pdf/bin/drawio2pdf`。未执行 `uv sync` 时也可用 `uv run python -m drawio_renderer ...`。
 
 ---
 
@@ -118,7 +118,7 @@ uv run drawio2pdf skywalker ./docs
 ## 项目结构
 
 ```text
-drawio-pdf-renderer/
+drawio2pdf/
 ├── bin/drawio2pdf              # 可执行包装脚本（自动定位仓库与 .venv）
 ├── drawio_renderer/
 │   ├── cli.py                  # 子命令：convert / check / batch / skywalker
