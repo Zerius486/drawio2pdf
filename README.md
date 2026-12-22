@@ -130,7 +130,7 @@ drawio2pdf/
 ├── pyproject.toml              # 项目元数据（含 drawio2pdf 入口点）
 ├── uv.lock                     # uv 锁文件
 ├── requirements.txt            # 系统绑定版本说明
-└── LICENSE                     # MIT
+└── LICENSE                     # MITNC-1.0
 ```
 
 ---
@@ -147,4 +147,4 @@ drawio2pdf/
 
 ## 许可
 
-本项目采用 [MIT License](LICENSE)。
+本项目采用 [MITNC-1.0（MIT + NO CLAUDE）](LICENSE) 许可协议（`LicenseRef-MITNC-1.0`）。
