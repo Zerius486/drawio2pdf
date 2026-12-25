@@ -56,9 +56,9 @@ uv venv --python /usr/bin/python3 --system-site-packages
 # 安装运行依赖（typst）与开发工具（pytest / ruff / mypy）
 uv sync --dev --python /usr/bin/python3
 
-# 可选：软链至用户态 PATH（零污染系统 Python，支持在任意目录用相对路径直接调用）
-mkdir -p ~/.local/bin
-ln -sfn "$(pwd)/bin/drawio2pdf" ~/.local/bin/drawio2pdf
+# 独立生产安装到全局 PATH（隔离在 pipx venv，脱离开发目录，支持 pipx upgrade drawio2pdf）
+pipx install --system-site-packages --python /usr/bin/python3 \
+    git+https://github.com/Zerius486/drawio2pdf.git
 ```
 
 ---
