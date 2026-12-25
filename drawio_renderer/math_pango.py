@@ -1,193 +1,215 @@
 # -*- coding: utf-8 -*-
 """
 math_pango.py
-将标签中的 LaTeX 片段 \\( ... \\) 与 $$ ... $$ 转换为 Pango Markup。
-
-采用 DejaVu Serif 数学衬线字体渲染公式内部字符，保证：
-- 希腊字母（θ, ω, ζ, λ, τ）拥有真正的斜体字形与紧凑数学字距（避免 CJK 全角希腊字母）
-- 组合重音符号（\\hat{\\theta}, \\hat{\\omega}, \\bar{\\omega}, \\dot{x}）通过 OpenType GPOS 精确居中于字母正上方
-- 上下标 ^{..} / _{..}、分式 \\frac{..}{..}、范数 \\|..|、算子 \\int / \\sum / \\mathcal{L} 排版清晰
+Rich-text splitting, LaTeX delimiter segmentation, and Pango Markup conversion
+backed by the recursive-descent AST parser in math_ast.py.
 """
 
+from __future__ import annotations
+
+import html
 import re
+from dataclasses import dataclass
+from typing import List, Union
 
-_GREEK = [
-    (r"\\alpha", "<i>α</i>"), (r"\\beta", "<i>β</i>"), (r"\\gamma", "<i>γ</i>"),
-    (r"\\delta", "<i>δ</i>"), (r"\\Delta", "Δ"), (r"\\epsilon", "<i>ε</i>"),
-    (r"\\varepsilon", "<i>ε</i>"), (r"\\zeta", "<i>ζ</i>"), (r"\\eta", "<i>η</i>"),
-    (r"\\theta", "<i>θ</i>"), (r"\\Theta", "Θ"), (r"\\lambda", "<i>λ</i>"),
-    (r"\\Lambda", "Λ"), (r"\\mu", "<i>μ</i>"), (r"\\pi", "<i>π</i>"),
-    (r"\\rho", "<i>ρ</i>"), (r"\\sigma", "<i>σ</i>"), (r"\\tau", "<i>τ</i>"),
-    (r"\\phi", "<i>φ</i>"), (r"\\varphi", "<i>φ</i>"), (r"\\omega", "<i>ω</i>"),
-    (r"\\Omega", "Ω"),
-]
+from .math_ast import ast_to_pango, parse_latex
 
-_OPERATORS = [
-    (r"\^\s*\\circ", "°"), (r"\^\{\\circ\}", "°"), (r"\\circ", "°"),
-    (r"\\qquad", "\u2003\u2003"), (r"\\quad", "\u2003"),
-    (r"\\sum", "∑"),
-    (r"\\int", "∫\u2009"),
-    (r"\\cdot", "·"), (r"\\times", "×"),
-    (r"\\pm", "±"), (r"\\mp", "∓"), (r"\\neq", "≠"), (r"\\ne(?![a-z])", "≠"),
-    (r"\\leq", "≤"), (r"\\geq", "≥"),
-    (r"\\le(?![a-z])", "≤"), (r"\\ge(?![a-z])", "≥"),
-    (r"\\approx", "≈"), (r"\\sim(?![a-z])", "∼"),
-    (r"\\leftrightarrow", "↔"), (r"\\leftarrow", "←"),
-    (r"\\to(?![a-z])", "→"), (r"\\rightarrow", "→"),
-    (r"\\Rightarrow", "⇒"), (r"\\mapsto", "↦"),
-    (r"\\in(?![a-z])", "∈"), (r"\\notin", "∉"), (r"\\forall", "∀"),
-    (r"\\infty", "∞"), (r"\\partial", "∂"),
-    (r"\\\|", "‖"),
-    (r"\\left", ""), (r"\\right", ""), (r"\\!", ""),
-    (r"\\,", "\u2009"), (r"\\;", "\u2005"), (r"\\:", "\u2005"), (r"\\ ", " "),
-]
+# ---------------------------------------------------------------------------
+# Rich Text Line Splitting
+# ---------------------------------------------------------------------------
 
-_FUNCTIONS = ["cos", "sin", "tan", "log", "ln", "exp", "min", "max", "det", "sign", "mean", "diag", "rank", "round", "sat"]
-
-# 单个上下标原子：已斜体的单字母（含组合音标）、或连续字母数字及正负号
-_SCRIPT_ATOM = r"(<i>[^<]*</i>|[A-Za-z0-9.+\-−±]+)"
+_BR_RE = re.compile(r"<\s*br\s*/?\s*>", re.IGNORECASE)
+_BLOCK_END_RE = re.compile(r"<\s*/\s*(?:div|p)\s*>", re.IGNORECASE)
+_BLOCK_START_RE = re.compile(r"<\s*(?:div|p)(?:\s+[^>]*)?>", re.IGNORECASE)
 
 
-def _needs_parens_num(s: str) -> bool:
-    plain = re.sub(r"<[^>]+>", "", s).strip()
-    if plain.startswith("(") and plain.endswith(")"):
-        return False
-    return any(ch in plain for ch in ("+", "−", "-"))
+def split_rich_lines(raw_value: str) -> List[str]:
+    """
+    Split Draw.io cell HTML text into logical lines.
+    Handles <br>, <br/>, <br />, <div>...</div>, <p>...</p>, and raw newlines.
+    """
+    if not raw_value:
+        return []
+    text = raw_value.replace("\r\n", "\n").replace("\r", "\n")
+    text = _BR_RE.sub("\n", text)
+    text = _BLOCK_END_RE.sub("\n", text)
+    text = _BLOCK_START_RE.sub("\n", text)
+    return [line.strip() for line in text.split("\n") if line.strip()]
 
 
-def _needs_parens_den(s: str) -> bool:
-    plain = re.sub(r"<[^>]+>", "", s).strip()
-    if plain.startswith("(") and plain.endswith(")"):
-        return False
-    return any(ch in plain for ch in ("+", "−", "-", " ", "\u2009", "\u2005"))
+# ---------------------------------------------------------------------------
+# Math Delimiter Segmentation
+# ---------------------------------------------------------------------------
 
 
-def _format_frac(m: re.Match) -> str:
-    num = m.group(1).strip()
-    den = m.group(2).strip()
-    num_s = f"({num})" if _needs_parens_num(num) else num
-    den_s = f"({den})" if _needs_parens_den(den) else den
-    if _needs_parens_num(num) or _needs_parens_den(den) or "(" in num_s:
-        return f"{num_s} / {den_s}"
-    return f"{num_s}/{den_s}"
+@dataclass(frozen=True)
+class TextSegment:
+    content: str
 
 
-def _convert_math(expr: str) -> str:
-    expr = expr.strip()
-    if not expr:
-        return ""
-
-    # 0. 转义字面花括号与下划线占位，待上下标解析完成后再恢复
-    expr = expr.replace(r"\{", "\x01").replace(r"\}", "\x02").replace(r"\_", "\x07")
-
-    # 1. 花体字 \mathcal{L} 等
-    expr = re.sub(r"\\mathcal\{L\}", "ℒ", expr)
-    expr = re.sub(r"\\mathcal\{([^{}]*)\}", r"<i><b>\1</b></i>", expr)
-    expr = re.sub(r"\\big(?![a-z])", "", expr)
-    expr = re.sub(r"\\Big(?![a-z])", "", expr)
-
-    # 2. 先保护 \text{...} / \operatorname{...} / \mathrm{...} 内部文本（正体，不斜体单字母）
-    text_store = []
-
-    def _save_text(m):
-        text_store.append(m.group(1))
-        return f"\x10{len(text_store) - 1}\x11"
-
-    for cmd in ("text", "operatorname", "mathrm", "mathsf"):
-        expr = re.sub(r"\\" + cmd + r"\{([^{}]*)\}", _save_text, expr)
-    expr = re.sub(r"\\mathbf\{([^{}]*)\}", r"<b>\1</b>", expr)
-
-    # 3. 常用算子函数名保护为正体占位
-    for fn in _FUNCTIONS:
-        expr = re.sub(r"\\" + fn + r"(?![a-zA-Z])", lambda m, f=fn: _save_text_str(f, text_store), expr)
-
-    # 4. 单字母变量自动斜体（不斜体 \cmd 中的字母与多字母单词）
-    expr = re.sub(r"(?<![A-Za-z\\])([A-Za-z])(?![A-Za-z])", r"<i>\1</i>", expr)
-
-    # 5. 希腊字母与数学运算符替换
-    for pat, repl in _GREEK + _OPERATORS:
-        expr = re.sub(pat, repl, expr)
-
-    # 将数学环境中的连字符 '-' 替换为标准数学减号 '−' (U+2212)
-    expr = expr.replace("-", "−")
-
-    # 恢复正体文本块
-    for idx, tval in enumerate(text_store):
-        expr = expr.replace(f"\x10{idx}\x11", tval)
-
-    # 6. 组合附加符号（在上下标之前处理，以便 \hat{\omega}_k 先合成 ω̂ 再加下标）
-    def accent(mark):
-        def _f(m):
-            inner = m.group(1).strip()
-            if inner.endswith("</i>"):
-                return inner[:-4] + mark + "</i>"
-            return inner + mark
-        return _f
-
-    expr = re.sub(r"\\dot\{([^{}]+)\}", accent("\u0307"), expr)
-    expr = re.sub(r"\\ddot\{([^{}]+)\}", accent("\u0308"), expr)
-    expr = re.sub(r"\\hat\{([^{}]+)\}", accent("\u0302"), expr)
-    expr = re.sub(r"\\bar\{([^{}]+)\}", accent("\u0304"), expr)
-    expr = re.sub(r"\\tilde\{([^{}]+)\}", accent("\u0303"), expr)
-
-    # 7. 上下标处理（先处理单原子上下标，再处理花括号分组上下标，避免重复包裹）
-    expr = re.sub(r"_" + _SCRIPT_ATOM, r"<sub>\1</sub>", expr)
-    expr = re.sub(r"\^" + _SCRIPT_ATOM, r"<sup>\1</sup>", expr)
-    for _ in range(2):
-        expr = re.sub(r"_\{([^{}]+)\}", r"<sub>\1</sub>", expr)
-        expr = re.sub(r"\^\{([^{}]+)\}", r"<sup>\1</sup>", expr)
-
-    # 8. 结构命令：\frac 与 \sqrt（此时内部上下标花括号已转为标签，可安全匹配）
-    for _ in range(2):
-        expr = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", _format_frac, expr)
-        expr = re.sub(r"\\sqrt\{([^{}]+)\}", r"√(\1)", expr)
-
-    # 9. 清理残余分组符号与反斜杠，恢复字面花括号与下划线
-    expr = expr.replace("{", "").replace("}", "").replace("\\", "")
-    expr = expr.replace("\x01", "{").replace("\x02", "}").replace("\x07", "_")
-
-    # 10. 大型算子 (∫, ∑) 切换为 DejaVu Math TeX Gyre 以获得标准 TeX 积分/求和符号高度
-    expr = expr.replace("∫", "<span font_family='DejaVu Math TeX Gyre' size='115%'>∫</span>")
-    expr = expr.replace("∑", "<span font_family='DejaVu Math TeX Gyre' size='110%'>∑</span>")
-
-    # 使用 DejaVu Serif 渲染数学公式片段，彻底解决 CJK 字体下希腊字母全角与重音符错位问题
-    return f"<span font_family='DejaVu Serif'>{expr}</span>"
+@dataclass(frozen=True)
+class MathSegment:
+    latex: str
+    display: bool = False
 
 
-def _save_text_str(s: str, store: list) -> str:
-    store.append(s)
-    return f"\x10{len(store) - 1}\x11"
+RichSegment = Union[TextSegment, MathSegment]
 
 
-_VALID_TAGS = ["b", "/b", "i", "/i", "sup", "/sup", "sub", "/sub", "span", "/span", "tt", "/tt"]
-_TAG_RE = re.compile(
-    r"<\s*(" + "|".join(re.escape(t) for t in _VALID_TAGS) + r")(?:\s+[^>]*)?>",
+def parse_rich_segments(line: str, inline_dollar: bool = False) -> List[RichSegment]:
+    """
+    Split a single line into ordered TextSegment and MathSegment items.
+
+    Always recognizes:
+    - Display math: $$ ... $$
+    - Inline math:  \\( ... \\)
+
+    When inline_dollar=True, also recognizes single $ ... $ following Pandoc/KaTeX
+    guards (skips escaped \\$, space after opening $, space before closing $,
+    and digits immediately after closing $, so '$TUNE / $SYSID' and '$5 and $6'
+    are never misparsed as math).
+    """
+    if not line:
+        return []
+
+    segments: List[RichSegment] = []
+    buf: List[str] = []
+    i = 0
+    n = len(line)
+
+    def flush_text() -> None:
+        if buf:
+            segments.append(TextSegment("".join(buf)))
+            buf.clear()
+
+    while i < n:
+        # Display math: $$ ... $$
+        if line.startswith("$$", i) and (i == 0 or line[i - 1] != "\\"):
+            end = line.find("$$", i + 2)
+            while end != -1 and line[end - 1] == "\\":
+                end = line.find("$$", end + 2)
+            if end != -1:
+                flush_text()
+                segments.append(MathSegment(latex=line[i + 2 : end], display=True))
+                i = end + 2
+                continue
+
+        # Inline math: \( ... \)
+        if line.startswith(r"\(", i):
+            end = line.find(r"\)", i + 2)
+            if end != -1:
+                flush_text()
+                segments.append(MathSegment(latex=line[i + 2 : end], display=False))
+                i = end + 2
+                continue
+
+        # Optional inline $ ... $
+        if inline_dollar and line[i] == "$":
+            prev_ch = line[i - 1] if i > 0 else ""
+            next_ch = line[i + 1] if i + 1 < n else ""
+            if prev_ch not in ("\\", "$") and next_ch and not next_ch.isspace() and next_ch != "$":
+                j = i + 1
+                found_end = -1
+                while j < n:
+                    if line[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if line[j] == "$":
+                        before_close = line[j - 1]
+                        after_close = line[j + 1] if j + 1 < n else ""
+                        if not before_close.isspace() and not after_close.isdigit():
+                            found_end = j
+                            break
+                    j += 1
+                if found_end != -1:
+                    flush_text()
+                    segments.append(MathSegment(latex=line[i + 1 : found_end], display=False))
+                    i = found_end + 1
+                    continue
+
+        buf.append(line[i])
+        i += 1
+
+    flush_text()
+    return segments
+
+
+# ---------------------------------------------------------------------------
+# HTML -> Pango Markup Sanitizer (tag-aware, preserves math '<' and '>')
+# ---------------------------------------------------------------------------
+
+_PANGO_TAG_MAP = {
+    "strong": "b",
+    "em": "i",
+    "ins": "u",
+    "del": "s",
+    "strike": "s",
+    "code": "tt",
+}
+
+_ATTR_RE = r'(?:\s+[A-Za-z_:][-A-Za-z0-9_:.]*(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\'=<>`]+)))*'
+
+_KNOWN_TAG_RE = re.compile(
+    r"<(/?)"
+    r"(b|i|u|s|tt|sup|sub|span|strong|em|ins|del|strike|code|"
+    r"font|div|p|center|small|big|a|h[1-6]|ul|ol|li|table|tr|td|th)"
+    r"(" + _ATTR_RE + r")\s*/?>",
     re.IGNORECASE,
 )
 
+_KEEP_TAGS = frozenset({"b", "i", "u", "s", "tt", "sup", "sub", "span"})
 
-def latex_to_pango_markup(text: str) -> str:
-    """把一行标签文字（可含 <b> 等简单 HTML 与 LaTeX）转换为合法的 Pango Markup。"""
+
+def sanitize_html_text(text: str) -> str:
+    """
+    Convert simple HTML text into valid Pango Markup.
+    Unlike naive `<[^>]*>` stripping, only recognized HTML tag names are matched,
+    so literal comparisons like `a < b > c` are safely escaped instead of deleted.
+    """
     if not text:
         return ""
 
-    res = re.sub(r"\$\$(.*?)\$\$", lambda m: _convert_math(m.group(1)), text, flags=re.DOTALL)
-    res = re.sub(r"\\\((.*?)\\\)", lambda m: _convert_math(m.group(1)), res, flags=re.DOTALL)
+    # Unescape HTML entities first so we can re-escape uniformly for Pango
+    decoded = html.unescape(text)
+    out: List[str] = []
+    last = 0
+    for m in _KNOWN_TAG_RE.finditer(decoded):
+        if m.start() > last:
+            out.append(html.escape(decoded[last : m.start()], quote=False))
+        closing = m.group(1)
+        name = m.group(2).lower()
+        attrs = m.group(3) or ""
+        mapped = _PANGO_TAG_MAP.get(name, name)
+        if mapped in _KEEP_TAGS:
+            if closing:
+                out.append(f"</{mapped}>")
+            elif mapped == "span" and attrs:
+                out.append(f"<{mapped}{attrs}>")
+            else:
+                out.append(f"<{mapped}>")
+        # Other recognized HTML tags (font, div, p, etc.) are dropped cleanly
+        last = m.end()
 
-    # HTML 实体还原为字符，随后统一按 Pango 规则转义
-    res = (res.replace("&quot;", "\"").replace("&lt;", "\x03").replace("&gt;", "\x04")
-              .replace("&nbsp;", " ").replace("&amp;", "&"))
+    if last < len(decoded):
+        out.append(html.escape(decoded[last:], quote=False))
 
-    placeholders = []
+    return "".join(out)
 
-    def save_tag(m):
-        placeholders.append(m.group(0))
-        return f"\x05{len(placeholders) - 1}\x06"
 
-    protected = _TAG_RE.sub(save_tag, res)
-    protected = re.sub(r"<[^>]*>", "", protected)  # 其余 HTML 标签（font/div 等）直接丢弃
-    protected = (protected.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                          .replace("\x03", "&lt;").replace("\x04", "&gt;"))
-    for i, tag in enumerate(placeholders):
-        protected = protected.replace(f"\x05{i}\x06", tag)
-    return protected
+def latex_to_pango_markup(
+    text: str,
+    math_font: str = "DejaVu Serif",
+    inline_dollar: bool = False,
+) -> str:
+    """Convert a line of label text (simple HTML + LaTeX math) into valid Pango Markup."""
+    if not text:
+        return ""
+    segments = parse_rich_segments(text, inline_dollar=inline_dollar)
+    parts: List[str] = []
+    for seg in segments:
+        if isinstance(seg, MathSegment):
+            ast = parse_latex(seg.latex)
+            parts.append(ast_to_pango(ast, math_font=math_font))
+        else:
+            parts.append(sanitize_html_text(seg.content))
+    return "".join(parts)

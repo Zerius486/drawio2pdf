@@ -4,13 +4,47 @@ drawio_renderer
 High-fidelity mathematical vector PDF renderer for Draw.io diagrams.
 """
 
-from .renderer import DrawioPdfRenderer
-from .math_pango import latex_to_pango_markup
-from .crossing_checker import check_diagram_crossings
+from __future__ import annotations
 
-__version__ = "1.1.3"
+from importlib.metadata import PackageNotFoundError, version
+from typing import TYPE_CHECKING, Any
+
+from .builder import DrawioBuilder
+from .core import DiagramPage, DrawioDiagram
+from .crossing_checker import (
+    LayoutIssue,
+    LayoutReport,
+    check_diagram_crossings,
+    check_diagram_layout,
+)
+from .math_pango import latex_to_pango_markup
+
+if TYPE_CHECKING:
+    from .renderer import DrawioPdfRenderer
+
+try:
+    __version__ = version("drawio2pdf")
+except PackageNotFoundError:
+    __version__ = "0.0.0"
+
 __all__ = [
+    "__version__",
+    "DrawioBuilder",
+    "DrawioDiagram",
+    "DiagramPage",
     "DrawioPdfRenderer",
+    "LayoutIssue",
+    "LayoutReport",
     "latex_to_pango_markup",
     "check_diagram_crossings",
+    "check_diagram_layout",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    # Lazily load Cairo/Pango/Rsvg so pure-XML checks never require GUI libraries.
+    if name == "DrawioPdfRenderer":
+        from .renderer import DrawioPdfRenderer
+
+        return DrawioPdfRenderer
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

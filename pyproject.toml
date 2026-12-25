@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "drawio2pdf"
-version = "1.1.3"
-description = "High-fidelity mathematical vector PDF renderer for Draw.io diagrams using PangoCairo"
+version = "2.0.0"
+description = "High-fidelity mathematical vector PDF renderer for Draw.io diagrams using PangoCairo and Typst"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [
@@ -13,15 +13,24 @@ authors = [
 ]
 license = "LicenseRef-MITNC-1.1"
 license-files = ["LICENSE"]
-keywords = ["drawio", "diagrams", "pdf", "latex", "mathjax", "cairo", "pango", "uv"]
+keywords = ["drawio", "diagrams", "pdf", "latex", "typst", "cairo", "pango", "uv"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: POSIX :: Linux",
     "Topic :: Scientific/Engineering :: Visualization",
     "Topic :: Text Processing :: Markup :: LaTeX",
 ]
-# System C bindings (pycairo, PyGObject/PangoCairo) are inherited via `uv venv --system-site-packages`
-dependencies = []
+# System C bindings (pycairo, PyGObject/PangoCairo, librsvg2) are inherited via `uv venv --system-site-packages`
+dependencies = [
+    "typst>=0.13",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8",
+    "mypy>=1.13",
+]
 
 [project.urls]
 Homepage = "https://github.com/Zerius486/drawio2pdf"
@@ -37,3 +46,20 @@ include = ["drawio_renderer*"]
 
 [tool.uv]
 package = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true

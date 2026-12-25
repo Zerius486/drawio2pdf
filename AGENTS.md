@@ -1,13 +1,25 @@
 # `drawio2pdf` 工程规范
 
 ## 目录分工
-- `drawio_renderer/`：基于 `PangoCairo` + `DejaVu Serif` + `Noto Sans CJK SC` 的 Draw.io 矢量 PDF 渲染核心（`cli.py`、`core.py`、`math_pango.py`、`renderer.py`、`crossing_checker.py`、`skywalker_diagrams.py`）。
-- `bin/drawio2pdf`：命令行入口脚本。
+- `drawio_renderer/`：基于 `PangoCairo` + `Typst`（可选矢量公式后端）的通用 Draw.io 矢量 PDF 渲染核心：
+  - `cli.py`：命令行接口（`convert` / `check` / `batch`，无业务耦合）
+  - `core.py`：`.drawio` XML 解析（压缩/未压缩、多页、`<object>`/`<UserObject>`、父子相对坐标、`edgeLabel`）
+  - `routing.py`：渲染与检测共用的边路由、形状边界求交、贝塞尔曲线与标签锚点计算
+  - `math_ast.py`：递归下降 LaTeX AST 解析及 Pango/Typst 双目标代码生成
+  - `math_pango.py`：富文本换行拆分、定界符分段与安全 Pango Markup 转换
+  - `math_typst.py`：基于 `typst` + `librsvg (Rsvg)` 的批量缓存矢量公式编译与基线测量
+  - `renderer.py`：分层纯矢量 PDF 绘制（泳道、节点形状、连线箭头、Typst/Pango 混排、调试叠加）
+  - `crossing_checker.py`：边交叉、共线重叠、边穿节点、标签遮挡与画布越界检测（不依赖 GUI 库）
+  - `builder.py`：通用编程式 `.drawio` XML 构建器（`DrawioBuilder`）
+- `examples/`：独立示例脚本（如 `skywalker_diagrams.py`）
+- `tests/`：`pytest` 单元与端到端 PDF 矢量回归测试
+- `bin/drawio2pdf`：命令行入口包装脚本
 
 ## 核心约束
-- **纯矢量与公式排版**：保持输出为可搜索/可无损缩放的真实矢量 PDF（禁止栅格化回退）；公式渲染须保持数学斜体与 OpenType GPOS 组合音标定位，避免被 CJK 字体抢占字形。
-- **环境桥接**：依赖系统级 `pycairo` 与 `PyGObject (PangoCairo)` C 绑定，使用 `uv` 隔离管理（`.venv` 不入 Git）。
+- **纯矢量与公式排版**：保持输出为可搜索/可无损缩放的真实矢量 PDF（`pdfimages -list` 必须为空，禁止栅格化回退）；`typst` 后端须经 `Rsvg.Handle.render_document` 直接写入 Cairo 矢量路径，Pango 回退须保持数学斜体与 OpenType GPOS 组合音标定位。
+- **环境桥接**：依赖系统级 `pycairo`、`PyGObject (PangoCairo)` 与 `gir1.2-rsvg-2.0` C 绑定，使用 `uv venv --python /usr/bin/python3 --system-site-packages` 隔离管理（`.venv` 不入 Git）。
+- **无耦合 CLI**：`check` 子命令（不带 `--debug-pdf` 时）严禁导入 `cairo` / `gi` / `typst`。
 
 ## 验证与提交
-- 修改渲染逻辑后，使用示例 `.drawio` 图纸运行 `./bin/drawio2pdf` 验证输出矢量 PDF 与几何交叉检测无异常。
+- 修改代码后运行：`uv run --no-sync ruff check . && uv run --no-sync mypy drawio_renderer && uv run --no-sync pytest -v`。
 - 提交信息遵循中文 Conventional Commits。

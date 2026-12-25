@@ -1,3 +1,8 @@
-# Core system bindings (provided cleanly via --system-site-packages in isolated .venv)
-pycairo>=1.20.0
-PyGObject>=3.40.0
+# Python dependency (installed via `uv sync`)
+typst>=0.13
+
+# System C bindings (inherited via `uv venv --python /usr/bin/python3 --system-site-packages`):
+#   python3-cairo  (pycairo>=1.20.0)
+#   python3-gi     (PyGObject>=3.40.0)
+#   gir1.2-pango-1.0
+#   gir1.2-rsvg-2.0

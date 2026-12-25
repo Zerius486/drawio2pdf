@@ -1,0 +1,107 @@
+# -*- coding: utf-8 -*-
+from drawio_renderer.math_ast import ast_to_typst, parse_latex
+from drawio_renderer.math_pango import (
+    MathSegment,
+    latex_to_pango_markup,
+    parse_rich_segments,
+    split_rich_lines,
+)
+
+
+def test_mathbf_and_mathcal_do_not_corrupt_pango_tags():
+    out = latex_to_pango_markup(r"\(\mathbf{x} + \mathcal{X} + \mathcal{L} + \mathbb{R}\)")
+    assert "<<i>b</i>>" not in out
+    assert "<<i>i</i>>" not in out
+    assert "<b>x</b>" in out
+    assert "ℒ" in out
+    assert "ℝ" in out
+
+
+def test_inequalities_not_stripped_as_html():
+    out = latex_to_pango_markup(r"\(a < b\) and \(c > d\) and \(x < y > z\)")
+    assert "&lt;" in out
+    assert "&gt;" in out
+    assert "<i>b</i>" in out
+    assert "<i>y</i>" in out
+
+    plain = latex_to_pango_markup("if a < b and c > d then ok")
+    assert "a &lt; b and c &gt; d" in plain
+
+
+def test_nested_braces_and_accents_ast():
+    expr = r"\frac{\hat{\omega}_{k+1} - \bar{\omega}}{\sqrt{M^2 + B^2}}"
+    pango = latex_to_pango_markup(rf"\({expr}\)")
+    assert "\u0302" in pango
+    assert "\u0304" in pango
+    assert "√(" in pango
+    assert "<sub>" in pango
+    assert "<sup>" in pango
+
+    typ = ast_to_typst(parse_latex(expr))
+    assert "frac(" in typ
+    assert "hat(omega)" in typ
+    assert "macron(omega)" in typ
+    assert "sqrt(" in typ
+
+
+def test_matrix_and_cases_to_typst():
+    m = ast_to_typst(parse_latex(r"\begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix}"))
+    assert m == 'mat(delim: "[", 1, 2; 3, 4)'
+    c = ast_to_typst(parse_latex(r"\begin{cases} x & x \ge 0 \\ -x & x < 0 \end{cases}"))
+    assert c.startswith("cases(")
+    assert ">=" in c
+
+
+def test_typst_literal_slash_and_tilde_not_fraction_or_space():
+    pct = ast_to_typst(parse_latex(r"25\% / 40\% / 85\%"))
+    assert "slash" in pct
+    assert " / " not in pct
+    eta = ast_to_typst(
+        parse_latex(r"\eta_{\text{fit}} = 1 - \|\omega - \hat{\omega}\|_2 \,/\, \|\omega - \bar{\omega}\|_2")
+    )
+    assert "slash" in eta
+    assert "thin / thin" not in eta
+    rng = ast_to_typst(parse_latex(r"5 \sim 10"))
+    assert "tilde.op" in rng
+
+
+def test_inline_dollar_guards_telemetry_tokens():
+    line = "1kHz 实时遥测 $TUNE / $SYSID / $RESULT"
+    segs_off = parse_rich_segments(line, inline_dollar=False)
+    assert not any(isinstance(s, MathSegment) for s in segs_off)
+
+    segs_on = parse_rich_segments(line, inline_dollar=True)
+    assert not any(isinstance(s, MathSegment) for s in segs_on)
+
+    segs_price = parse_rich_segments("cost $5 and $6 total", inline_dollar=True)
+    assert not any(isinstance(s, MathSegment) for s in segs_price)
+
+    segs_math = parse_rich_segments(r"energy $E = mc^2$ done", inline_dollar=True)
+    math_segs = [s for s in segs_math if isinstance(s, MathSegment)]
+    assert len(math_segs) == 1
+    assert math_segs[0].latex == "E = mc^2"
+
+
+def test_split_rich_lines_handles_br_div_p():
+    raw = "<div>Line 1</div><div>Line 2<br/>Line 3<br />Line 4</div><p>Line 5</p>"
+    assert split_rich_lines(raw) == ["Line 1", "Line 2", "Line 3", "Line 4", "Line 5"]
+
+
+def test_pango_markup_is_valid_with_gi():
+    import gi
+
+    gi.require_version("Pango", "1.0")
+    from gi.repository import Pango
+
+    samples = [
+        r"\(\mathbf{A} \in \mathbb{R}^{n \times n}\)",
+        r"\(R_{k+1} = R_k - (1-\lambda)\frac{(R_k \varphi_k)(R_k \varphi_k)^T}{\varphi_k^T R_k \varphi_k}\)",
+        r"\(\theta \notin [\theta_{\min}, \theta_{\max}]\) & <b>bold</b>",
+        r"\(a < b > c\)",
+        r"$$\int_{t_1}^{t_2} \hat{\omega}(t)\,dt = \sum_{k=1}^{N_s} \Delta\omega_k$$",
+        r"\(\|x\|_2 \le \langle u, v \rangle\)",
+    ]
+    for s in samples:
+        markup = latex_to_pango_markup(s)
+        ok, _attrs, _text, _accel = Pango.parse_markup(markup, -1, "\x00")
+        assert ok is True, f"Invalid Pango markup for {s!r}: {markup!r}"

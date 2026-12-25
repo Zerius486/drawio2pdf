@@ -1,117 +1,101 @@
 # Draw.io 高保真数学矢量 PDF 渲染器 (drawio2pdf)
 
-基于 Linux 现代化排版栈（`PangoCairo` + `DejaVu Serif` 数学衬线体 + `Noto Sans CJK SC`）构建的独立工程工具，使用 **`uv`** 进行环境与项目管理，专门用于将带有 LaTeX 数学公式和中文说明的 Draw.io (`.drawio` / `.xml`) 图纸直接渲染导出为出版级、纯矢量的 PDF 文档。
+基于 Linux 现代化矢量排版栈（`PangoCairo` + `Typst` 数学引擎 + `librsvg` + `Noto Sans CJK SC`）构建的通用 Draw.io 渲染工具，使用 **`uv`** 进行环境与项目管理，将 `.drawio` / `.xml` 图纸直接导出为出版级、纯矢量的 PDF 文档。
 
-输出为真实矢量（文字、线条、箭头均为 PDF 路径与字形，而非位图），可无损缩放、可搜索选中文本。
+输出为真实矢量（文字、线条、箭头及 Typst 公式均为 PDF 路径与矢量字形，`pdfimages -list` 为空），可无损缩放、正文可搜索选中。
 
 ---
 
 ## 核心特性
 
-1. **`uv` 现代工程与环境隔离**
-   - 使用 `uv venv --system-site-packages` 创建项目隔离的 `.venv`，生成 `uv.lock` 锁文件，安全桥接底层系统 `pycairo` 与 `PyGObject (PangoCairo)` C 绑定，零污染主机全局 Python 环境。
-2. **正规数学公式排版（`DejaVu Serif` + `Pango` OpenType GPOS）**
-   - 自动将 `\( ... \)` 与 `$$ ... $$` 中的 LaTeX 语法编译为真实数学排版效果，公式内部自动切换为 `DejaVu Serif` 数学衬线字体，彻底解决 CJK 字体下希腊字母全角与组合音标错位问题。
-   - **组合重音符号**：\(\hat{\theta}, \hat{\omega}(k), \bar{\omega}, \dot{x}\) 通过 OpenType GPOS 锚点精确居中于字母正上方。
-   - **真实上下角标与算子**：\(R_{k+1}, R_k^{-1}, \omega_n^2, \eta_{\text{fit}}, \mathcal{L}, \int_{t_1}^{t_2}, \sum_{k=1}^{N_s}\)。
-3. **思源黑体（`Noto Sans CJK SC`）中文分级排版**
-   - 中文说明采用 `Noto Sans CJK SC`，数学公式采用 `DejaVu Serif`，兼顾中文可读性与学术论文级公式美观度。
-4. **平面零交叉与通道居中标签布局（Planar Zero-Crossing Checker）**
-   - 内置计算几何算法检测折线相交，并将跨泳道 Z 型连线的标签胶囊居中对齐于通道走廊中心，杜绝标签遮挡节点卡片。
-5. **完整的 Draw.io 语义还原**
-   - 支持泳道（swimlane）、圆角矩形、菱形、椭圆、虚线、双向/单向箭头、多行文本与 HTML 标签文本。
+1. **双后端纯矢量数学排版（Typst + Pango AST）**
+   - 自研递归下降 LaTeX AST 解析器（[math_ast.py](drawio_renderer/math_ast.py)），支持嵌套花括号、上下标、分式、根号、矩阵（`bmatrix`/`pmatrix`/`cases`）、重音符号、`\mathbf`/`\mathcal`/`\mathbb` 及不等号 `<`/`>` 安全转义。
+   - **默认 `auto` 模式（推荐）**：优先使用 `typst` + `librsvg` 批量编译数学公式为纯矢量 SVG，通过精确基线测量与 `Pango.attr_shape_new` 实现中文与 Typst 公式同行无缝混排与自动折行。
+   - **`pango` 模式**：零 Typst 依赖的轻量化排版路径，公式内部使用 `DejaVu Serif` 与 OpenType GPOS 组合重音定位。
+   - 支持 `\( ... \)`、`$$ ... $$`，可选开启 `--inline-dollar`（内置护栏避免误伤 `$TUNE / $SYSID` 与 `$5` 等文本）。
+2. **通用 Draw.io 兼容**
+   - 支持**压缩**（`base64 + raw deflate + URL-encoded`）与**未压缩** `.drawio` 文件，支持**多页** `<mxfile>` 与独立 `<mxGraphModel>`。
+   - 支持 `<object>` / `<UserObject>` 包装节点、递归 `parent` 相对坐标展开（泳道/透明 `group` 嵌套）、独立 `edgeLabel` 子标签与自由端点边（`sourcePoint` / `targetPoint`）。
+   - 支持水平与垂直泳道（`horizontal=0`）、圆角/直角矩形（遵循 `arcSize`）、菱形（`rhombus`）、椭圆（`ellipse`）、圆柱（`cylinder`/`cylinder3`）、平行四边形（`parallelogram`）、多行自由文本。
+   - 支持 `fontSize`、`fontColor`、`fontStyle`（粗体/斜体/下划线）、`align`、`verticalAlign`、`opacity`/`fillOpacity`/`strokeOpacity`、`shadow`、`rotation`、直线/正交折线/三次贝塞尔曲线（`curved=1`）、多种实心/空心箭头（`classic`/`block`/`open`/`diamond`/`oval`）。
+   - 支持 `--crop` 与 `--margin` 自动按内容包围盒裁剪画布，以及 `--pages` 多页筛选。
+3. **升级版平面性与布局质量门禁（`check`）**
+   - 不依赖 Cairo/GTK/Typst 即可高速运行，检测 5 类问题：边交叉/T 型交叉（`edge_crossing`）、共线重叠（`edge_overlap`）、边穿节点（`edge_node_collision`）、标签遮挡（`label_overlap`）与画布越界（`canvas_overflow`）。
+   - 支持 `--format json` 供 CI/自动化解析，以及 `--debug-pdf` 输出红色高亮诊断图。
+4. **编程式绘图构建器（`DrawioBuilder`）**
+   - 提供公开 API `from drawio_renderer import DrawioBuilder`，快速生成规范的多页 `.drawio` 图纸（示例见 [examples/skywalker_diagrams.py](examples/skywalker_diagrams.py)）。
 
 ---
 
 ## 环境要求
 
-- **Linux**（依赖 GTK / PangoCairo 系统库，暂不支持 Windows / macOS）
+- **Linux**（依赖 GTK / PangoCairo / librsvg2 系统库）
 - **Python ≥ 3.10**
-- **[`uv`](https://docs.astral.sh/uv/)**（用于创建与同步虚拟环境）
-- 系统库与字体（Debian / Ubuntu 示例）：
+- **[`uv`](https://docs.astral.sh/uv/)**
+- 系统库、字体与校验工具（Debian / Ubuntu 示例）：
 
 ```bash
 sudo apt update
-sudo apt install -y python3-gi python3-cairo gir1.2-pango-1.0 \
-                    fonts-noto-cjk fonts-dejavu
+sudo apt install -y python3-gi python3-cairo gir1.2-pango-1.0 gir1.2-rsvg-2.0 \
+                    fonts-noto-cjk fonts-dejavu poppler-utils
 ```
 
-> `pycairo` 与 `PyGObject` 通过 `--system-site-packages` 从系统 Python 环境继承，因此**不需要**也无法通过 pip/uv 常规安装，必须先装好上面的系统包。
+> `pycairo`、`PyGObject`、`PangoCairo`、`Rsvg` 通过 `--python /usr/bin/python3 --system-site-packages` 从系统 Python 继承；`typst` 与开发工具（`pytest`、`ruff`、`mypy`）由 `uv sync` 自动安装到 `.venv`。
 
 ---
 
 ## 安装
 
 ```bash
-# 1. 克隆仓库
 git clone https://github.com/Zerius486/drawio2pdf.git
 cd drawio2pdf
 
-# 2. 创建带系统 C 绑定桥接的虚拟环境（关键：--system-site-packages）
-uv venv --system-site-packages
+# 绑定系统 Python 以继承 C 绑定（关键：--python /usr/bin/python3 --system-site-packages）
+uv venv --python /usr/bin/python3 --system-site-packages
 
-# 3. 生成本地锁文件（运行时依赖为空，C 绑定来自系统）
-uv lock
-
-# 4. 构建并安装本项目到 .venv，生成 `drawio2pdf` 命令（首次约十余秒）
-uv sync
-```
-
-验证环境可用：
-
-```bash
-uv run python -c "import cairo, gi; gi.require_version('PangoCairo','1.0'); \
-from gi.repository import PangoCairo; print('PangoCairo OK')"
+# 安装运行依赖（typst）与开发工具（pytest / ruff / mypy）
+uv sync --dev --python /usr/bin/python3
 ```
 
 ---
 
 ## 快速使用
 
-以下命令均在本仓库根目录执行。推荐用 `uv run drawio2pdf ...`（`uv sync` 之后可用，自动使用项目 `.venv`）；也可用包装脚本 `./bin/drawio2pdf`（自带仓库定位与 `.venv` 补建，可在任意目录调用，无需先 `uv sync`）。
-
-### 1. 单个图纸转换为矢量 PDF
+### 1. 转换单个图纸（`convert`）
 
 ```bash
-uv run drawio2pdf convert input.drawio -o output.pdf
-# 或
-./bin/drawio2pdf convert input.drawio -o output.pdf
+uv run --no-sync drawio2pdf convert input.drawio -o output.pdf
+
+# 裁剪画布并指定数学后端 / 多页范围 / 调试叠加
+uv run --no-sync drawio2pdf convert input.drawio -o output.pdf \
+    --math-backend typst --crop --margin 16 --pages 1,3-4 --debug-overlay
 ```
 
-不传 `-o` 时，输出与输入同名的 `.pdf`。可通过 `--font` 指定主字体（默认 `Noto Sans CJK SC`）。
+常用参数：`--font`、`--math-font`、`--math-backend {auto,typst,pango}`、`--pages`、`--crop`、`--margin`、`--inline-dollar`、`--strict`、`--debug-overlay`、`-q`。
 
-### 2. 批量转换目录下所有图纸并做零交叉校验
+### 2. 几何与布局检查（`check`）
 
 ```bash
-uv run drawio2pdf batch ./docs --check
-# 或
-./bin/drawio2pdf batch ./docs --check
+uv run --no-sync drawio2pdf check input.drawio
+uv run --no-sync drawio2pdf check input.drawio --format json
+uv run --no-sync drawio2pdf check input.drawio --debug-pdf debug.pdf
 ```
 
-### 3. 单独检测图纸是否存在连线交叉
+可按需禁用子检查：`--no-node-check`、`--no-label-check`、`--no-overflow-check`。
+
+### 3. 批量转换与校验（`batch`）
 
 ```bash
-uv run drawio2pdf check input.drawio
+uv run --no-sync drawio2pdf batch ./docs -r -o ./out --check -j 4
 ```
 
-### 4. 一键生成、零交叉检验并渲染 Skywalker 核心设计图
+任一文件渲染失败或布局校验不通过时，`batch --check` 会以非零状态码退出。
+
+### 4. 示例脚本（`skywalker` 已从主 CLI 移除并解耦）
 
 ```bash
-uv run drawio2pdf skywalker ./docs
+uv run --no-sync python examples/skywalker_diagrams.py ./out_examples --render
 ```
-
-`skywalker` 子命令会在目标目录下生成两张内置核心设计图的 `.drawio` 文件，逐一校验平面性并输出同名 `.pdf`；任一图纸存在交叉时以非零状态码退出。
-
-> 若不在仓库根目录，可用 `uv run --directory /path/to/drawio2pdf drawio2pdf ...`，或直接用 `/path/to/drawio2pdf/bin/drawio2pdf`。未执行 `uv sync` 时也可用 `uv run python -m drawio_renderer ...`。
-
----
-
-## 图纸书写约定
-
-- 输入为 Draw.io 的 **未压缩 XML**（`.drawio` 中 `<mxGraphModel>` 直接可读，而非 base64 + deflate 压缩内容）。
-- 数学公式写在同一行文本内，使用 `\( ... \)`（行内）或 `$$ ... $$`（独立公式）。
-- 文本可使用 `<b>` / `<i>` / `<br>` 等简单 HTML 标签，渲染时转换为 Pango 标记。
-- 页面尺寸取自 `mxGraphModel` 的 `pageWidth` / `pageHeight`，建议按内容调整以免裁切。
 
 ---
 
@@ -119,29 +103,35 @@ uv run drawio2pdf skywalker ./docs
 
 ```text
 drawio2pdf/
-├── bin/drawio2pdf              # 可执行包装脚本（自动定位仓库与 .venv）
+├── bin/drawio2pdf              # 可执行包装脚本
 ├── drawio_renderer/
-│   ├── cli.py                  # 子命令：convert / check / batch / skywalker
-│   ├── core.py                 # .drawio XML 解析（泳道、节点、连线、样式）
-│   ├── renderer.py             # PangoCairo 矢量绘制与 PDF 输出
-│   ├── math_pango.py           # LaTeX 子集 → Pango OpenType 标记
-│   ├── crossing_checker.py     # 折线相交（平面性）检测
-│   └── skywalker_diagrams.py   # 内置 Skywalker 设计图生成器
-├── pyproject.toml              # 项目元数据（含 drawio2pdf 入口点）
+│   ├── cli.py                  # 子命令：convert / check / batch
+│   ├── core.py                 # .drawio XML 解析（压缩、多页、嵌套坐标、edgeLabel）
+│   ├── routing.py              # 共享边路由、形状边界求交、贝塞尔曲线与标签锚点
+│   ├── math_ast.py             # 递归下降 LaTeX AST + Pango/Typst 代码生成
+│   ├── math_pango.py           # 富文本拆分、定界符分段与安全 Pango Markup
+│   ├── math_typst.py           # Typst + Rsvg 批量缓存矢量公式后端
+│   ├── renderer.py             # 分层纯矢量 PDF 输出与 Typst/Pango 混排
+│   ├── crossing_checker.py     # 交叉 / 重叠 / 碰撞 / 越界检测
+│   └── builder.py              # 公开编程式 DrawioBuilder
+├── examples/
+│   └── skywalker_diagrams.py   # 独立示例生成器
+├── tests/                      # pytest 单元与端到端 PDF 矢量回归测试
+├── .github/workflows/ci.yml    # GitHub Actions CI（ruff / mypy / pytest）
+├── pyproject.toml              # 项目元数据与工具配置
 ├── uv.lock                     # uv 锁文件
-├── requirements.txt            # 系统绑定版本说明
 └── LICENSE                     # MITNC-1.1
 ```
 
 ---
 
-## 常见问题
+## 开发校验
 
-- **`uv run drawio2pdf` 提示 command not found**：还没 `uv sync`（本项目未安装），执行一次即可，或改用 `./bin/drawio2pdf`。
-- **`ModuleNotFoundError: No module named 'gi'` / `cairo`**：系统未安装 `python3-gi`、`python3-cairo`，或 `.venv` 不是用 `--system-site-packages` 创建的。删除 `.venv` 后按上文重建。
-- **中文显示为方块**：未安装 `fonts-noto-cjk`。
-- **公式回退为普通文本**：检查 `\(` / `\)` 定界符与反斜杠是否被 XML 转义。
-- **PDF 内容被裁切**：调整 `mxGraphModel` 的 `pageWidth` / `pageHeight`。
+```bash
+uv run --no-sync ruff check .
+uv run --no-sync mypy drawio_renderer
+uv run --no-sync pytest -v
+```
 
 ---
 

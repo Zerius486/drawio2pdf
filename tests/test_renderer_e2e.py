@@ -1,0 +1,114 @@
+# -*- coding: utf-8 -*-
+import base64
+import re
+import subprocess
+import urllib.parse
+import zlib
+from pathlib import Path
+
+import pytest
+
+from drawio_renderer.builder import DrawioBuilder
+from drawio_renderer.crossing_checker import check_diagram_layout
+from drawio_renderer.math_typst import TypstMathEngine
+from drawio_renderer.renderer import DrawioPdfRenderer
+
+
+def _pdf_info(pdf: Path) -> str:
+    return subprocess.check_output(["pdfinfo", str(pdf)], text=True)
+
+
+def _pdf_text(pdf: Path) -> str:
+    return subprocess.check_output(["pdftotext", str(pdf), "-"], text=True)
+
+
+def _pdf_has_raster_images(pdf: Path) -> bool:
+    out = subprocess.check_output(["pdfimages", "-list", str(pdf)], text=True)
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    # Header is 2 lines: column names and dashed separator
+    return len(lines) > 2
+
+
+def _make_showcase_diagram(path: Path) -> None:
+    b = DrawioBuilder("ShapesAndMath", width=1000, height=700)
+    b.add_title("t1", "矢量图形与数学混排测试", r"包含 \(\frac{\hat{\omega}_{k+1} - \bar{\omega}}{\sqrt{M^2 + B^2}}\) 与多形状", 40, 16, 920, 56)
+    b.add_swimlane("lane_h", "水平泳道", 40, 90, 660, 540, horizontal=True)
+    b.add_swimlane("lane_v", "垂直泳道", 730, 90, 230, 540, horizontal=False, start_size=34)
+    b.add_node("n_rect", ["<b>矩形节点</b>", r"\(\mathbf{A} \in \mathbb{R}^{n\times n}\)"], 70, 150, 180, 90, shape="rect")
+    b.add_node("n_round", ["<b>圆角节点</b>", r"\(R_k^{-1} + \alpha < \beta\)"], 300, 150, 180, 90, shape="rounded")
+    b.add_node("n_rhomb", ["<b>条件判断</b>", r"\(\eta \ge 0.75\)"], 180, 310, 180, 110, shape="rhombus", fill_color="#FEFCE8", stroke_color="#CA8A04")
+    b.add_node("n_ell", ["<b>椭圆终态</b>", "完成"], 450, 330, 150, 70, shape="ellipse", fill_color="#DCFCE7", stroke_color="#15803D")
+    b.add_node("n_cyl", ["<b>参数库</b>", "SQLite"], 80, 480, 150, 90, shape="cylinder", fill_color="#EFF6FF")
+    b.add_node("n_par", ["<b>输入输出</b>", "CSV"], 350, 490, 180, 70, shape="parallelogram", fill_color="#F3E8FF", stroke_color="#7E22CE")
+    b.add_edge("e1", "n_rect", "n_round", "正交", (1.0, 0.5), (0.0, 0.5))
+    b.add_edge("e2", "n_rhomb", "n_ell", "是", (1.0, 0.5), (0.0, 0.5), curved=True)
+    b.add_edge("e3", "n_cyl", "n_par", "读取", (1.0, 0.5), (0.0, 0.5), bidirectional=True, dashed=True)
+
+    b.add_page("Page2", width=500, height=300)
+    b.add_node("p2_a", ["<b>第二页节点</b>", r"$$J = \int_{t_1}^{t_2} x^2\,dt$$"], 60, 80, 320, 120, shape="rounded")
+    b.save(str(path))
+
+
+@pytest.mark.parametrize("backend", ["pango", "typst"])
+def test_render_showcase_vector_multipage(tmp_path: Path, backend: str):
+    if backend == "typst" and not TypstMathEngine.is_available():
+        pytest.skip("Typst or Rsvg unavailable")
+
+    src = tmp_path / "showcase.drawio"
+    dst = tmp_path / f"showcase_{backend}.pdf"
+    _make_showcase_diagram(src)
+
+    renderer = DrawioPdfRenderer(math_backend=backend, inline_dollar=False)
+    assert renderer.render(str(src), str(dst)) is True
+    assert dst.exists() and dst.stat().st_size > 1000
+    assert _pdf_has_raster_images(dst) is False
+
+    info = _pdf_info(dst)
+    assert re.search(r"Pages:\s+2", info)
+    text = _pdf_text(dst)
+    assert "矢量图形与数学混排测试" in text
+    assert "第二页节点" in text
+
+
+def test_render_crop_and_page_selection_and_debug_overlay(tmp_path: Path):
+    src = tmp_path / "showcase.drawio"
+    _make_showcase_diagram(src)
+
+    cropped = tmp_path / "cropped.pdf"
+    r = DrawioPdfRenderer(math_backend="pango", crop=True, margin=12.0)
+    assert r.render(str(src), str(cropped), pages=[1]) is True
+    info = _pdf_info(cropped)
+    assert re.search(r"Pages:\s+1", info)
+    m = re.search(r"Page size:\s+([\d.]+)\s+x\s+([\d.]+)", info)
+    assert m is not None
+    # Node on page 2 is 320x120 -> cropped width ~344, height ~144
+    assert float(m.group(1)) < 400.0
+    assert float(m.group(2)) < 200.0
+
+    # Debug overlay renders cleanly
+    debug_pdf = tmp_path / "debug.pdf"
+    issues = check_diagram_layout(str(src)).issues
+    assert r.render(str(src), str(debug_pdf), debug_issues=issues) is True
+    assert debug_pdf.exists() and _pdf_has_raster_images(debug_pdf) is False
+
+
+def test_render_compressed_drawio_e2e(tmp_path: Path):
+    inner = (
+        '<mxGraphModel pageWidth="500" pageHeight="260" math="1">'
+        "<root>"
+        '<mxCell id="0"/><mxCell id="1" parent="0"/>'
+        '<mxCell id="a" value="压缩格式测试" style="rounded=1;fillColor=#EFF6FF;strokeColor=#2563EB;" vertex="1" parent="1">'
+        '<mxGeometry x="60" y="70" width="220" height="80" as="geometry"/></mxCell>'
+        "</root></mxGraphModel>"
+    )
+    quoted = urllib.parse.quote(inner, safe="")
+    comp = zlib.compressobj(level=9, wbits=-15)
+    b64 = base64.b64encode(comp.compress(quoted.encode("utf-8")) + comp.flush()).decode("ascii")
+    src = tmp_path / "comp.drawio"
+    src.write_text(f'<mxfile><diagram id="d1" name="C">{b64}</diagram></mxfile>', encoding="utf-8")
+
+    dst = tmp_path / "comp.pdf"
+    r = DrawioPdfRenderer(math_backend="pango")
+    assert r.render(str(src), str(dst)) is True
+    assert "压缩格式测试" in _pdf_text(dst)
+    assert _pdf_has_raster_images(dst) is False
