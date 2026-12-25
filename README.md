@@ -55,6 +55,10 @@ uv venv --python /usr/bin/python3 --system-site-packages
 
 # 安装运行依赖（typst）与开发工具（pytest / ruff / mypy）
 uv sync --dev --python /usr/bin/python3
+
+# 可选：软链至用户态 PATH（零污染系统 Python，支持在任意目录用相对路径直接调用）
+mkdir -p ~/.local/bin
+ln -sfn "$(pwd)/bin/drawio2pdf" ~/.local/bin/drawio2pdf
 ```
 
 ---

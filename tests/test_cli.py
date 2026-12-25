@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from drawio_renderer import __version__
 from drawio_renderer.builder import DrawioBuilder
 
 
@@ -14,7 +15,7 @@ def test_cli_version_and_skywalker_removed():
         text=True,
         check=True,
     )
-    assert "2.0.0" in ver.stdout
+    assert __version__ in ver.stdout
 
     sky = subprocess.run(
         [sys.executable, "-m", "drawio_renderer", "skywalker", "/tmp"],
@@ -91,3 +92,38 @@ def test_cli_convert_command(tmp_path: Path):
     )
     assert dst.exists() and dst.stat().st_size > 500
     assert "Vector PDF generated" in res.stdout
+
+
+def test_wrapper_script_via_symlink_preserves_cwd(tmp_path: Path):
+    repo_wrapper = Path(__file__).resolve().parent.parent / "bin" / "drawio2pdf"
+    bin_dir = tmp_path / "bin"
+    work_dir = tmp_path / "work"
+    bin_dir.mkdir()
+    work_dir.mkdir()
+
+    symlink = bin_dir / "drawio2pdf"
+    symlink.symlink_to(repo_wrapper)
+
+    b = DrawioBuilder("RelTest", width=400, height=200)
+    b.add_node("a", ["Relative"], 40, 50, 120, 60)
+    b.save(str(work_dir / "rel.drawio"))
+
+    chk = subprocess.run(
+        [str(symlink), "check", "rel.drawio"],
+        cwd=str(work_dir),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "PASS" in chk.stdout
+
+    cvt = subprocess.run(
+        [str(symlink), "convert", "rel.drawio"],
+        cwd=str(work_dir),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Vector PDF generated" in cvt.stdout
+    out_pdf = work_dir / "rel.pdf"
+    assert out_pdf.exists() and out_pdf.stat().st_size > 500

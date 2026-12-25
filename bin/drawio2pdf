@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
 # Wrapper script managed by uv (.venv bound to system Python with --system-site-packages)
 set -e
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
+DIR="$(cd "$(dirname "$SCRIPT")/.." && pwd)"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
-if [ ! -d "$DIR/.venv" ] && command -v uv >/dev/null 2>&1; then
+if [ ! -x "$DIR/.venv/bin/drawio2pdf" ] && command -v uv >/dev/null 2>&1; then
     SYS_PY="$(command -v python3)"
     uv venv --python "$SYS_PY" --system-site-packages "$DIR/.venv"
     uv sync --directory "$DIR" --python "$SYS_PY"
 fi
 
-if command -v uv >/dev/null 2>&1; then
-    exec uv run --directory "$DIR" drawio2pdf "$@"
-else
-    exec "$DIR/.venv/bin/drawio2pdf" "$@"
-fi
+# Invoke the venv console script directly so the caller's cwd and relative paths are preserved.
+exec "$DIR/.venv/bin/drawio2pdf" "$@"

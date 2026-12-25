@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "drawio2pdf"
-version = "2.0.0"
+version = "2.0.1"
 description = "High-fidelity mathematical vector PDF renderer for Draw.io diagrams using PangoCairo and Typst"
 readme = "README.md"
 requires-python = ">=3.10"
