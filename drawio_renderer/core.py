@@ -234,6 +234,7 @@ class DiagramPage:
     page_w: float
     page_h: float
     math: bool
+    background: Optional[str] = None
     boxes: Dict[str, BBox] = field(default_factory=dict)
     swimlanes: List[CellNode] = field(default_factory=list)
     normal_cells: List[CellNode] = field(default_factory=list)
@@ -275,6 +276,8 @@ def _parse_page(gm: ET.Element, name: str, diagram_id: str) -> DiagramPage:
     page_w = _float_attr(gm, "pageWidth", 1800.0)
     page_h = _float_attr(gm, "pageHeight", 1100.0)
     math_flag = gm.get("math", "0") == "1"
+    bg_raw = gm.get("background")
+    background = bg_raw.strip() if bg_raw and bg_raw.strip() else None
 
     page = DiagramPage(
         name=name,
@@ -282,6 +285,7 @@ def _parse_page(gm: ET.Element, name: str, diagram_id: str) -> DiagramPage:
         page_w=page_w,
         page_h=page_h,
         math=math_flag,
+        background=background,
     )
 
     graph_root = gm.find("root")

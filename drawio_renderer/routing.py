@@ -33,6 +33,20 @@ def get_node_shape(style: Dict[str, str]) -> str:
         return "cylinder"
     if shape == "parallelogram":
         return "parallelogram"
+    if "hexagon" in style or shape == "hexagon":
+        return "hexagon"
+    if "trapezoid" in style or shape == "trapezoid":
+        return "trapezoid"
+    if "triangle" in style or shape == "triangle":
+        return "triangle"
+    if shape == "document":
+        return "document"
+    if shape == "process":
+        return "process"
+    if shape == "note":
+        return "note"
+    if "cloud" in style or shape == "cloud":
+        return "cloud"
     if style.get("rounded") == "1":
         return "rounded"
     return "rect"
@@ -64,11 +78,53 @@ def _ray_box_intersection(box: BBox, target: Point, shape: str) -> Point:
         denom = abs(dx) / hw + abs(dy) / hh
         scale = 1.0 / denom if denom > _EPS else 0.0
         return (cx + dx * scale, cy + dy * scale)
+    if shape == "hexagon":
+        # Pointed left/right hexagon with bevel width ~0.2 * w
+        inset = min(0.25 * w, 20.0)
+        poly = [
+            (x + inset, y),
+            (x + w - inset, y),
+            (x + w, cy),
+            (x + w - inset, y + h),
+            (x + inset, y + h),
+            (x, cy),
+        ]
+        hit = _ray_polygon_intersection((cx, cy), (dx, dy), poly)
+        if hit is not None:
+            return hit
+    if shape == "triangle":
+        poly = [(x, y), (x + w, cy), (x, y + h)]
+        hit = _ray_polygon_intersection((cx, cy), (dx, dy), poly)
+        if hit is not None:
+            return hit
     # Default: rectangle / rounded / cylinder / parallelogram bounding box
     tx = hw / abs(dx) if abs(dx) > _EPS else math.inf
     ty = hh / abs(dy) if abs(dy) > _EPS else math.inf
     t = min(tx, ty)
     return (cx + dx * t, cy + dy * t)
+
+
+def _ray_polygon_intersection(origin: Point, direction: Point, polygon: List[Point]) -> Optional[Point]:
+    ox, oy = origin
+    dx, dy = direction
+    best_t: Optional[float] = None
+    n = len(polygon)
+    for i in range(n):
+        ax, ay = polygon[i]
+        bx, by = polygon[(i + 1) % n]
+        ex, ey = bx - ax, by - ay
+        denom = dx * ey - dy * ex
+        if abs(denom) < 1e-9:
+            continue
+        qpx, qpy = ax - ox, ay - oy
+        t = (qpx * ey - qpy * ex) / denom
+        u = (qpx * dy - qpy * dx) / denom
+        if t > 0.0 and -1e-6 <= u <= 1.0 + 1e-6:
+            if best_t is None or t < best_t:
+                best_t = t
+    if best_t is None:
+        return None
+    return (ox + dx * best_t, oy + dy * best_t)
 
 
 def _node_center(box: BBox) -> Point:
@@ -334,3 +390,40 @@ def compute_edge_label_anchor(
             max_len = slen
             mid = ((p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0)
     return mid
+
+
+def find_edge_crossings_for_jumps(
+    resolved_edges: List[Tuple[CellEdge, List[Point], bool]],
+) -> Dict[int, List[Tuple[int, Point]]]:
+    """
+    Find proper crossings between straight/orthogonal edges and attach them
+    to the later-drawn edge index so the renderer can draw jumpStyle arcs/gaps.
+
+    Returns {later_edge_idx: [(segment_idx, crossing_point), ...]}.
+    """
+    jumps: Dict[int, List[Tuple[int, Point]]] = {}
+    for i in range(len(resolved_edges)):
+        _e1, p1, curved1 = resolved_edges[i]
+        if curved1 or len(p1) < 2:
+            continue
+        for j in range(i + 1, len(resolved_edges)):
+            _e2, p2, curved2 = resolved_edges[j]
+            if curved2 or len(p2) < 2:
+                continue
+            for si in range(len(p1) - 1):
+                a, b = p1[si], p1[si + 1]
+                for sj in range(len(p2) - 1):
+                    c, d = p2[sj], p2[sj + 1]
+                    denom = (a[0] - b[0]) * (c[1] - d[1]) - (a[1] - b[1]) * (c[0] - d[0])
+                    if abs(denom) < 1e-6:
+                        continue
+                    t = ((a[0] - c[0]) * (c[1] - d[1]) - (a[1] - c[1]) * (c[0] - d[0])) / denom
+                    u = -((a[0] - b[0]) * (a[1] - c[1]) - (a[1] - b[1]) * (a[0] - c[0])) / denom
+                    # Strict interior crossing away from endpoints so corners don't jump
+                    if 0.02 < t < 0.98 and 0.02 < u < 0.98:
+                        ix = a[0] + t * (b[0] - a[0])
+                        iy = a[1] + t * (b[1] - a[1])
+                        seg_len = math.hypot(d[0] - c[0], d[1] - c[1])
+                        if seg_len > 14.0:
+                            jumps.setdefault(j, []).append((sj, (ix, iy)))
+    return jumps

@@ -10,8 +10,9 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass
-from typing import List, Union
+from typing import Dict, List, Optional, Tuple, Union
 
+from .core import parse_color_rgba
 from .math_ast import ast_to_pango, parse_latex
 
 # ---------------------------------------------------------------------------
@@ -158,13 +159,85 @@ _KNOWN_TAG_RE = re.compile(
 )
 
 _KEEP_TAGS = frozenset({"b", "i", "u", "s", "tt", "sup", "sub", "span"})
+_SAFE_SPAN_ATTRS = frozenset(
+    {"foreground", "fgcolor", "background", "bgcolor", "weight", "style", "underline", "font_family", "size"}
+)
+_ATTR_KV_RE = re.compile(
+    r'([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>`]+))'
+)
+
+
+def _color_to_hex(raw: str) -> Optional[str]:
+    rgba = parse_color_rgba(raw, default=None)
+    if rgba is None:
+        return None
+    r = max(0, min(255, int(round(rgba[0] * 255))))
+    g = max(0, min(255, int(round(rgba[1] * 255))))
+    b = max(0, min(255, int(round(rgba[2] * 255))))
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def _parse_attr_dict(attrs_raw: str) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for m in _ATTR_KV_RE.finditer(attrs_raw):
+        val = m.group(2) if m.group(2) is not None else (
+            m.group(3) if m.group(3) is not None else (m.group(4) or "")
+        )
+        out[m.group(1).lower()] = val.strip()
+    return out
+
+
+def _span_attrs_from_style(css: str) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for decl in css.split(";"):
+        if ":" not in decl:
+            continue
+        k, v = decl.split(":", 1)
+        k = k.strip().lower()
+        v = v.strip()
+        if k == "color":
+            hx = _color_to_hex(v)
+            if hx:
+                out["foreground"] = hx
+        elif k == "background-color":
+            hx = _color_to_hex(v)
+            if hx:
+                out["background"] = hx
+        elif k == "font-weight":
+            low = v.lower()
+            if low in ("bold", "bolder", "600", "700", "800", "900"):
+                out["weight"] = "bold"
+            elif low in ("normal", "400", "500"):
+                out["weight"] = "normal"
+        elif k == "font-style":
+            low = v.lower()
+            if low in ("italic", "oblique"):
+                out["style"] = "italic"
+            elif low == "normal":
+                out["style"] = "normal"
+        elif k == "text-decoration":
+            low = v.lower()
+            if "underline" in low:
+                out["underline"] = "single"
+            elif "none" in low:
+                out["underline"] = "none"
+    return out
+
+
+def _format_span_open(attrs: Dict[str, str]) -> str:
+    if not attrs:
+        return "<span>"
+    parts = [f"{k}='{html.escape(v, quote=True)}'" for k, v in attrs.items()]
+    return f"<span {' '.join(parts)}>"
 
 
 def sanitize_html_text(text: str) -> str:
     """
-    Convert simple HTML text into valid Pango Markup.
-    Unlike naive `<[^>]*>` stripping, only recognized HTML tag names are matched,
-    so literal comparisons like `a < b > c` are safely escaped instead of deleted.
+    Convert simple HTML text into valid, balanced Pango Markup.
+    - Preserves <font color="..."> and CSS <span style="color:...;font-weight:...">.
+    - Uses a tag stack so unbalanced closing tags never break Pango.parse_markup.
+    - Matches only recognized HTML tags with strict attribute syntax so literal
+      comparisons like `a < b > c` are safely escaped instead of deleted.
     """
     if not text:
         return ""
@@ -172,28 +245,110 @@ def sanitize_html_text(text: str) -> str:
     # Unescape HTML entities first so we can re-escape uniformly for Pango
     decoded = html.unescape(text)
     out: List[str] = []
+    stack: List[Tuple[str, str]] = []  # (orig_tag_name, emitted_pango_tag)
     last = 0
     for m in _KNOWN_TAG_RE.finditer(decoded):
         if m.start() > last:
             out.append(html.escape(decoded[last : m.start()], quote=False))
-        closing = m.group(1)
+        closing = bool(m.group(1))
         name = m.group(2).lower()
-        attrs = m.group(3) or ""
-        mapped = _PANGO_TAG_MAP.get(name, name)
-        if mapped in _KEEP_TAGS:
+        attrs_raw = m.group(3) or ""
+
+        if name == "font":
             if closing:
-                out.append(f"</{mapped}>")
-            elif mapped == "span" and attrs:
-                out.append(f"<{mapped}{attrs}>")
+                for idx in range(len(stack) - 1, -1, -1):
+                    if stack[idx][0] == "font":
+                        while len(stack) > idx:
+                            _, emit_t = stack.pop()
+                            out.append(f"</{emit_t}>")
+                        break
             else:
-                out.append(f"<{mapped}>")
-        # Other recognized HTML tags (font, div, p, etc.) are dropped cleanly
+                ad = _parse_attr_dict(attrs_raw)
+                span_attrs: Dict[str, str] = {}
+                if "color" in ad:
+                    hx = _color_to_hex(ad["color"])
+                    if hx:
+                        span_attrs["foreground"] = hx
+                if span_attrs:
+                    out.append(_format_span_open(span_attrs))
+                    stack.append(("font", "span"))
+        else:
+            mapped = _PANGO_TAG_MAP.get(name, name)
+            if mapped in _KEEP_TAGS:
+                if closing:
+                    for idx in range(len(stack) - 1, -1, -1):
+                        if stack[idx][0] == name:
+                            while len(stack) > idx:
+                                _, emit_t = stack.pop()
+                                out.append(f"</{emit_t}>")
+                            break
+                elif mapped == "span":
+                    ad = _parse_attr_dict(attrs_raw)
+                    pango_attrs: Dict[str, str] = {}
+                    if "style" in ad:
+                        pango_attrs.update(_span_attrs_from_style(ad["style"]))
+                    for k, v in ad.items():
+                        if k in _SAFE_SPAN_ATTRS:
+                            if k == "style" and v.lower() not in ("normal", "oblique", "italic"):
+                                continue
+                            if k in ("foreground", "fgcolor", "background", "bgcolor"):
+                                hx = _color_to_hex(v)
+                                if hx:
+                                    pango_attrs[k] = hx
+                            else:
+                                pango_attrs[k] = v
+                    if pango_attrs:
+                        out.append(_format_span_open(pango_attrs))
+                        stack.append((name, "span"))
+                else:
+                    out.append(f"<{mapped}>")
+                    stack.append((name, mapped))
         last = m.end()
 
     if last < len(decoded):
         out.append(html.escape(decoded[last:], quote=False))
 
+    while stack:
+        _, emit_t = stack.pop()
+        out.append(f"</{emit_t}>")
+
     return "".join(out)
+
+
+def is_whole_line_bold(line: str) -> bool:
+    """
+    Return True only if the entire stripped line is enclosed by a single balanced
+    <b>...</b> or <strong>...</strong> pair (so inline bold terms stay regular body text).
+    """
+    s = line.strip()
+    m_open = re.match(r"^<(b|strong)(?:\s[^>]*)?>", s, re.IGNORECASE)
+    if not m_open:
+        return False
+    tag = m_open.group(1).lower()
+    depth = 0
+    tag_re = re.compile(r"<(/?)(b|strong)(?:\s[^>]*)?>", re.IGNORECASE)
+    for m in tag_re.finditer(s):
+        if m.group(2).lower() != tag:
+            continue
+        if m.group(1):
+            depth -= 1
+            if depth == 0:
+                return m.end() == len(s)
+        else:
+            depth += 1
+    return False
+
+
+def is_pure_display_math(line: str, inline_dollar: bool = False) -> bool:
+    """Return True if a line contains only a single display $$...$$ math segment."""
+    segs = parse_rich_segments(line, inline_dollar=inline_dollar)
+    math_segs = [s for s in segs if isinstance(s, MathSegment)]
+    if len(math_segs) != 1 or not math_segs[0].display:
+        return False
+    return all(
+        (isinstance(s, MathSegment) or not s.content.strip())
+        for s in segs
+    )
 
 
 def latex_to_pango_markup(

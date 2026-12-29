@@ -66,9 +66,15 @@ class TypstMathEngine:
     # Optical scale factor so New Computer Modern Math matches CJK sans-serif x-height.
     OPTICAL_SCALE: float = 1.12
 
-    def __init__(self, math_font: Optional[str] = None, strict: bool = False):
+    def __init__(
+        self,
+        math_font: Optional[str] = None,
+        strict: bool = False,
+        optical_scale: float = OPTICAL_SCALE,
+    ):
         self.math_font = math_font
         self.strict = strict
+        self.optical_scale = float(optical_scale)
         self._typst, self._rsvg = _load_typst_and_rsvg()
         self._cache: Dict[MathSpec, Optional[CompiledMath]] = {}
 
@@ -119,7 +125,7 @@ class TypstMathEngine:
             else:
                 eq = f"${expr_clean}$"
             body_lines.append(
-                f'#probe({idx}, {spec.font_size_pt * self.OPTICAL_SCALE:.3f}pt, rgb("{col}"), {eq})'
+                f'#probe({idx}, {spec.font_size_pt * self.optical_scale:.3f}pt, rgb("{col}"), {eq})'
             )
 
         return ("\n".join(header_lines + body_lines) + "\n").encode("utf-8")

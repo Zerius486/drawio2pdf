@@ -127,3 +127,35 @@ def test_wrapper_script_via_symlink_preserves_cwd(tmp_path: Path):
     assert "Vector PDF generated" in cvt.stdout
     out_pdf = work_dir / "rel.pdf"
     assert out_pdf.exists() and out_pdf.stat().st_size > 500
+
+
+def test_cli_svg_and_new_render_options(tmp_path: Path):
+    b = DrawioBuilder("Opts", width=400, height=220)
+    b.add_node("a", ["<b>SVG Test</b>", r"\(\|x\|_2\)"], 40, 50, 180, 90)
+    src = tmp_path / "opts.drawio"
+    dst_svg = tmp_path / "opts.svg"
+    b.save(str(src))
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "drawio_renderer",
+            "convert",
+            str(src),
+            "-o",
+            str(dst_svg),
+            "--transparent",
+            "--crop",
+            "--math-scale",
+            "1.10",
+            "--jump-style",
+            "arc",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert dst_svg.exists() and dst_svg.stat().st_size > 200
+    assert "Vector SVG generated" in res.stdout
+    assert "<image" not in dst_svg.read_text(encoding="utf-8").lower()

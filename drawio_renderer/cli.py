@@ -51,6 +51,10 @@ def _parse_pages_spec(spec: Optional[str]) -> Optional[List[int]]:
     return indices or None
 
 
+def _resolve_bg_arg(args: argparse.Namespace) -> str:
+    return "transparent" if args.transparent else args.background
+
+
 def _make_renderer(args: argparse.Namespace):
     from .renderer import DrawioPdfRenderer
 
@@ -62,6 +66,9 @@ def _make_renderer(args: argparse.Namespace):
         crop=args.crop,
         margin=args.margin,
         inline_dollar=args.inline_dollar,
+        background=_resolve_bg_arg(args),
+        math_scale=args.math_scale,
+        jump_style=args.jump_style,
     )
 
 
@@ -103,6 +110,28 @@ def _add_render_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Fail immediately on math/markup errors instead of falling back.",
     )
+    parser.add_argument(
+        "--background",
+        default="auto",
+        help="Canvas background: auto (XML or white), white, paper, transparent, or #RRGGBB.",
+    )
+    parser.add_argument(
+        "--transparent",
+        action="store_true",
+        help="Render with a transparent canvas background (shorthand for --background transparent).",
+    )
+    parser.add_argument(
+        "--math-scale",
+        type=float,
+        default=1.12,
+        help="Optical scale factor for Typst math relative to CJK body font (default: 1.12).",
+    )
+    parser.add_argument(
+        "--jump-style",
+        choices=("none", "arc", "gap"),
+        default=None,
+        help="Override crossing jump style for straight/orthogonal edges (default: per-edge XML style).",
+    )
     parser.add_argument("-q", "--quiet", action="store_true", help="Suppress progress logs.")
 
 
@@ -117,7 +146,7 @@ def _print_report_text(src: str, report: LayoutReport, quiet: bool = False) -> N
 
 
 def _batch_worker(
-    task: Tuple[str, str, str, Optional[str], str, bool, bool, float, bool, bool]
+    task: Tuple[str, str, str, Optional[str], str, bool, bool, float, bool, str, float, Optional[str], bool]
 ) -> Tuple[str, str, bool, Optional[str], Optional[LayoutReport]]:
     (
         src,
@@ -129,6 +158,9 @@ def _batch_worker(
         crop,
         margin,
         inline_dollar,
+        background,
+        math_scale,
+        jump_style,
         do_check,
     ) = task
     try:
@@ -143,6 +175,9 @@ def _batch_worker(
             crop=crop,
             margin=margin,
             inline_dollar=inline_dollar,
+            background=background,
+            math_scale=math_scale,
+            jump_style=jump_style,
         )
         ok = renderer.render(src, dst)
         report: Optional[LayoutReport] = check_diagram_layout(src) if do_check else None
@@ -160,12 +195,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # Subcommand: convert
-    convert_p = subparsers.add_parser("convert", help="Convert a .drawio/.xml file to vector PDF.")
+    convert_p = subparsers.add_parser("convert", help="Convert a .drawio/.xml file to vector PDF or SVG.")
     convert_p.add_argument("input", help="Path to input .drawio or .xml file.")
     convert_p.add_argument(
         "-o",
         "--output",
-        help="Path to output .pdf file (default: input path with .pdf extension).",
+        help="Path to output .pdf or .svg file (default: input path with .pdf extension).",
     )
     convert_p.add_argument(
         "--pages",
@@ -243,6 +278,12 @@ def main(argv: Optional[List[str]] = None) -> None:
         default=1,
         help="Parallel worker count for batch rendering (default: 1).",
     )
+    batch_p.add_argument(
+        "--format",
+        choices=("pdf", "svg"),
+        default="pdf",
+        help="Output vector format for batch conversion (default: pdf).",
+    )
     _add_render_options(batch_p)
 
     args = parser.parse_args(argv)
@@ -262,8 +303,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         success = renderer.render(src, dst, pages=pages, debug_issues=debug_issues)
         if success:
             if not args.quiet:
+                fmt_label = "SVG" if dst.lower().endswith(".svg") else "PDF"
                 print(
-                    f"✓ Vector PDF generated ({renderer.active_math_backend}): {dst}"
+                    f"✓ Vector {fmt_label} generated ({renderer.active_math_backend}): {dst}"
                 )
         else:
             sys.exit(1)
@@ -309,17 +351,19 @@ def main(argv: Optional[List[str]] = None) -> None:
         if not args.quiet:
             print(f"Found {len(files)} .drawio file(s) in {folder}.")
 
+        ext = f".{args.format}"
+        bg_arg = _resolve_bg_arg(args)
         tasks = []
         for f in files:
             if args.output_dir:
                 rel = os.path.relpath(f, folder)
-                pdf = os.path.join(args.output_dir, os.path.splitext(rel)[0] + ".pdf")
+                out_file = os.path.join(args.output_dir, os.path.splitext(rel)[0] + ext)
             else:
-                pdf = os.path.splitext(f)[0] + ".pdf"
+                out_file = os.path.splitext(f)[0] + ext
             tasks.append(
                 (
                     f,
-                    pdf,
+                    out_file,
                     args.font,
                     args.math_font,
                     args.math_backend,
@@ -327,6 +371,9 @@ def main(argv: Optional[List[str]] = None) -> None:
                     args.crop,
                     args.margin,
                     args.inline_dollar,
+                    bg_arg,
+                    args.math_scale,
+                    args.jump_style,
                     args.check,
                 )
             )

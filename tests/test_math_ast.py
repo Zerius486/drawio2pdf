@@ -2,8 +2,11 @@
 from drawio_renderer.math_ast import ast_to_typst, parse_latex
 from drawio_renderer.math_pango import (
     MathSegment,
+    is_pure_display_math,
+    is_whole_line_bold,
     latex_to_pango_markup,
     parse_rich_segments,
+    sanitize_html_text,
     split_rich_lines,
 )
 
@@ -105,3 +108,46 @@ def test_pango_markup_is_valid_with_gi():
         markup = latex_to_pango_markup(s)
         ok, _attrs, _text, _accel = Pango.parse_markup(markup, -1, "\x00")
         assert ok is True, f"Invalid Pango markup for {s!r}: {markup!r}"
+
+
+def test_extended_latex_symbols_and_norm_compaction():
+    eta = ast_to_typst(
+        parse_latex(r"\eta_{\text{fit}} = 1 - \|\omega - \hat{\omega}\|_2 \,/\, \|\omega - \bar{\omega}\|_2")
+    )
+    assert "norm(omega - hat(omega))_2" in eta
+    assert "norm(omega - macron(omega))_2" in eta
+
+    ext = ast_to_typst(
+        parse_latex(r"\bm{\theta} \triangleq \binom{n}{k} + \ell^\top + \overset{a}{\to} + \underset{b}{=} \implies \iff")
+    )
+    assert "bold(theta)" in ext
+    assert "eq.delta" in ext
+    assert "binom(n, k)" in ext
+    assert "ell^(top)" in ext
+    assert "limits(arrow.r)^a" in ext
+    assert "limits(=)_b" in ext
+    assert "==>" in ext
+    assert "<==>" in ext
+
+    pango_ext = latex_to_pango_markup(r"\(\bm{x} \coloneqq \binom{n}{k} + \ell^\dagger \triangleq y\)")
+    assert "<b><i>x</i></b>" in pango_ext
+    assert "≔" in pango_ext
+    assert "ℓ" in pango_ext
+    assert "†" in pango_ext
+    assert "≜" in pango_ext
+
+
+def test_html_color_span_font_and_whole_line_bold():
+    s = sanitize_html_text('<font color="#DC2626">Red</font> <span style="color: rgb(0, 128, 0); font-weight: bold;">Green</span></b>')
+    assert "foreground='#DC2626'" in s
+    assert "foreground='#008000'" in s
+    assert "weight='bold'" in s
+    assert "style=" not in s  # raw CSS style must never leak into Pango markup
+    assert "</b>" not in s  # stray closing tag dropped safely
+
+    assert is_whole_line_bold("<b>Header Title</b>") is True
+    assert is_whole_line_bold("<strong>Header Title</strong>") is True
+    assert is_whole_line_bold("• <b>FdcanInit()</b>：说明文字") is False
+    assert is_whole_line_bold("<b>A</b> and <b>B</b>") is False
+    assert is_pure_display_math(r"$$x = \frac{a}{b}$$") is True
+    assert is_pure_display_math(r"前缀 $$x = 1$$") is False

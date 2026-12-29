@@ -43,6 +43,8 @@ from .core import (  # noqa: E402
 )
 from .math_pango import (  # noqa: E402
     MathSegment,
+    is_pure_display_math,
+    is_whole_line_bold,
     latex_to_pango_markup,
     parse_rich_segments,
     sanitize_html_text,
@@ -53,6 +55,7 @@ from .routing import (  # noqa: E402
     compute_bezier_controls,
     compute_edge_label_anchor,
     compute_edge_polyline,
+    find_edge_crossings_for_jumps,
     get_node_shape,
 )
 
@@ -82,6 +85,96 @@ def _parse_opacity(style: Dict[str, str], key: str, default: float = 1.0) -> flo
 
 def _set_source_rgba_alpha(cr: Any, color: RGBA, extra_alpha: float = 1.0) -> None:
     cr.set_source_rgba(color[0], color[1], color[2], max(0.0, min(1.0, color[3] * extra_alpha)))
+
+
+def _apply_fill_source(
+    cr: Any,
+    fill_col: RGBA,
+    grad_col: Optional[RGBA],
+    grad_dir: str,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    alpha: float = 1.0,
+) -> None:
+    if grad_col is None:
+        _set_source_rgba_alpha(cr, fill_col, alpha)
+        return
+    d = grad_dir.lower()
+    if d == "north":
+        x0, y0, x1, y1 = x, y + h, x, y
+    elif d == "east":
+        x0, y0, x1, y1 = x, y, x + w, y
+    elif d == "west":
+        x0, y0, x1, y1 = x + w, y, x, y
+    else:  # south (Draw.io default)
+        x0, y0, x1, y1 = x, y, x, y + h
+    pat = cairo.LinearGradient(x0, y0, x1, y1)
+    pat.add_color_stop_rgba(0.0, fill_col[0], fill_col[1], fill_col[2], max(0.0, min(1.0, fill_col[3] * alpha)))
+    pat.add_color_stop_rgba(1.0, grad_col[0], grad_col[1], grad_col[2], max(0.0, min(1.0, grad_col[3] * alpha)))
+    cr.set_source(pat)
+
+
+def _arrow_retract(
+    arrow_type: str,
+    filled: bool,
+    stroke_w: float,
+    arrow_len: float = 8.5,
+    arrow_w: float = 4.5,
+) -> float:
+    if arrow_type in ("none", ""):
+        return 0.0
+    scale = max(1.0, stroke_w / 1.8)
+    alen = arrow_len * scale
+    aw = arrow_w * scale
+    if arrow_type == "open":
+        return 0.8 * stroke_w
+    if arrow_type in ("oval", "circle"):
+        return 2.0 * (aw * 0.85)
+    if arrow_type in ("diamond", "diamondThin"):
+        return 2.0 * (alen * 0.72)
+    return 0.65 * alen if filled else 0.95 * alen
+
+
+def _retract_polyline(
+    poly: List[Point],
+    start_retract: float,
+    end_retract: float,
+) -> List[Point]:
+    if len(poly) < 2:
+        return poly
+    pts = list(poly)
+    if start_retract > 0.0:
+        dx = pts[1][0] - pts[0][0]
+        dy = pts[1][1] - pts[0][1]
+        slen = math.hypot(dx, dy)
+        if slen > start_retract + 0.5:
+            pts[0] = (pts[0][0] + dx * (start_retract / slen), pts[0][1] + dy * (start_retract / slen))
+    if end_retract > 0.0:
+        dx = pts[-2][0] - pts[-1][0]
+        dy = pts[-2][1] - pts[-1][1]
+        slen = math.hypot(dx, dy)
+        if slen > end_retract + 0.5:
+            pts[-1] = (pts[-1][0] + dx * (end_retract / slen), pts[-1][1] + dy * (end_retract / slen))
+    return pts
+
+
+def _draw_soft_shadow(
+    cr: Any,
+    shape: str,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    style: Dict[str, str],
+    opacity: float,
+) -> None:
+    """Pure-vector multi-layer soft drop shadow (zero rasterization)."""
+    for dx, dy, alpha in ((0.6, 1.0, 0.024), (1.6, 2.2, 0.026), (2.8, 3.6, 0.018)):
+        _trace_shape(cr, shape, x + dx, y + dy, w, h, style)
+        cr.set_source_rgba(0.06, 0.09, 0.16, alpha * opacity)
+        cr.fill()
 
 
 def _dash_pattern(style: Dict[str, str], default: Sequence[float]) -> List[float]:
@@ -166,18 +259,87 @@ def _trace_shape(cr: Any, shape: str, x: float, y: float, w: float, h: float, st
         cr.close_path()
         return
 
+    if shape == "hexagon":
+        raw_sz = _parse_float(style.get("size"), 0.18)
+        inset = min(0.4 * w, raw_sz * w if raw_sz <= 1.0 else raw_sz)
+        cr.new_sub_path()
+        cr.move_to(x + inset, y)
+        cr.line_to(x + w - inset, y)
+        cr.line_to(x + w, y + h / 2.0)
+        cr.line_to(x + w - inset, y + h)
+        cr.line_to(x + inset, y + h)
+        cr.line_to(x, y + h / 2.0)
+        cr.close_path()
+        return
+
+    if shape == "trapezoid":
+        raw_sz = _parse_float(style.get("size"), 0.18)
+        inset = min(0.4 * w, raw_sz * w if raw_sz <= 1.0 else raw_sz)
+        cr.new_sub_path()
+        cr.move_to(x + inset, y)
+        cr.line_to(x + w - inset, y)
+        cr.line_to(x + w, y + h)
+        cr.line_to(x, y + h)
+        cr.close_path()
+        return
+
+    if shape == "triangle":
+        cr.new_sub_path()
+        cr.move_to(x, y)
+        cr.line_to(x + w, y + h / 2.0)
+        cr.line_to(x, y + h)
+        cr.close_path()
+        return
+
+    if shape == "document":
+        raw_sz = _parse_float(style.get("size"), 0.22)
+        wave = min(0.32 * h, raw_sz * h if raw_sz <= 1.0 else raw_sz)
+        base_y = y + h - wave * 0.5
+        cr.new_sub_path()
+        cr.move_to(x, y)
+        cr.line_to(x + w, y)
+        cr.line_to(x + w, base_y)
+        cr.curve_to(
+            x + w * 0.72, base_y - wave * 1.1,
+            x + w * 0.28, base_y + wave * 1.1,
+            x, base_y,
+        )
+        cr.close_path()
+        return
+
+    if shape == "note":
+        fold = min(w * 0.28, h * 0.35, _parse_float(style.get("size"), 16.0))
+        cr.new_sub_path()
+        cr.move_to(x, y)
+        cr.line_to(x + w - fold, y)
+        cr.line_to(x + w, y + fold)
+        cr.line_to(x + w, y + h)
+        cr.line_to(x, y + h)
+        cr.close_path()
+        return
+
+    if shape == "cloud":
+        cr.new_sub_path()
+        cr.move_to(x + 0.25 * w, y + 0.78 * h)
+        cr.curve_to(x + 0.04 * w, y + 0.78 * h, x + 0.01 * w, y + 0.50 * h, x + 0.16 * w, y + 0.44 * h)
+        cr.curve_to(x + 0.12 * w, y + 0.22 * h, x + 0.31 * w, y + 0.08 * h, x + 0.48 * w, y + 0.20 * h)
+        cr.curve_to(x + 0.60 * w, y + 0.04 * h, x + 0.85 * w, y + 0.10 * h, x + 0.84 * w, y + 0.34 * h)
+        cr.curve_to(x + 1.00 * w, y + 0.39 * h, x + 0.99 * w, y + 0.72 * h, x + 0.80 * w, y + 0.76 * h)
+        cr.curve_to(x + 0.74 * w, y + 0.92 * h, x + 0.50 * w, y + 0.93 * h, x + 0.42 * w, y + 0.80 * h)
+        cr.curve_to(x + 0.35 * w, y + 0.86 * h, x + 0.28 * w, y + 0.84 * h, x + 0.25 * w, y + 0.78 * h)
+        cr.close_path()
+        return
+
     if shape == "rounded":
         if "arcSize" in style:
             arc_pct = _parse_float(style.get("arcSize"), 8.0)
             r = min(w, h) * (arc_pct / 100.0)
-            # Keep sensible visual cap for Draw.io's percentage arcSize
-            r = min(r, 24.0)
         else:
             r = 7.0
         draw_rounded_rect(cr, x, y, w, h, r)
         return
 
-    # Plain rectangle
+    # Plain rectangle / process outer frame
     cr.new_sub_path()
     cr.rectangle(x, y, w, h)
 
@@ -303,10 +465,17 @@ class DrawioPdfRenderer:
         crop: bool = False,
         margin: float = 16.0,
         inline_dollar: bool = False,
+        background: str = "auto",
+        math_scale: float = 1.12,
+        jump_style: Optional[str] = None,
     ):
         if math_backend not in ("auto", "typst", "pango"):
             raise ValueError(
                 f"Invalid math_backend {math_backend!r}; expected 'auto', 'typst', or 'pango'"
+            )
+        if jump_style is not None and jump_style not in ("none", "arc", "gap"):
+            raise ValueError(
+                f"Invalid jump_style {jump_style!r}; expected None, 'none', 'arc', or 'gap'"
             )
         self.font_family = font_family
         self.math_font = math_font
@@ -315,12 +484,15 @@ class DrawioPdfRenderer:
         self.crop = crop
         self.margin = float(margin)
         self.inline_dollar = inline_dollar
+        self.background = background
+        self.math_scale = float(math_scale)
+        self.jump_style = jump_style
 
         self._check_primary_font(font_family)
 
         if math_backend == "typst":
             self._typst_engine: Optional[TypstMathEngine] = TypstMathEngine(
-                math_font=math_font, strict=strict
+                math_font=math_font, strict=strict, optical_scale=self.math_scale
             )
             if not self._typst_engine.available:
                 msg = (
@@ -333,7 +505,9 @@ class DrawioPdfRenderer:
             self.active_math_backend = "typst" if self._typst_engine is not None else "pango"
         elif math_backend == "auto":
             if TypstMathEngine.is_available():
-                self._typst_engine = TypstMathEngine(math_font=math_font, strict=strict)
+                self._typst_engine = TypstMathEngine(
+                    math_font=math_font, strict=strict, optical_scale=self.math_scale
+                )
                 self.active_math_backend = "typst"
             else:
                 self._typst_engine = None
@@ -359,6 +533,23 @@ class DrawioPdfRenderer:
     # Public API
     # ------------------------------------------------------------------
 
+    def _resolve_background(self, page: DiagramPage) -> Optional[RGBA]:
+        mode = self.background.strip()
+        low = mode.lower()
+        if low == "transparent":
+            return None
+        if low == "paper":
+            return (0.992, 0.994, 0.998, 1.0)
+        if low == "white":
+            return (1.0, 1.0, 1.0, 1.0)
+        if low == "auto":
+            if page.background:
+                parsed = parse_color_rgba(page.background, default=None)
+                if parsed is not None:
+                    return parsed
+            return (1.0, 1.0, 1.0, 1.0)
+        return parse_color_rgba(mode, default=(1.0, 1.0, 1.0, 1.0))
+
     def render(
         self,
         drawio_path: str,
@@ -380,8 +571,27 @@ class DrawioPdfRenderer:
                 f"No matching pages {list(pages or [])} in {drawio_path} (total: {len(diagram.pages)})"
             )
 
+        is_svg = output_pdf_path.lower().endswith(".svg")
+        if is_svg and len(selected_indices) > 1:
+            print(
+                f"Warning: SVG output supports a single page; rendering page {selected_indices[0] + 1} only.",
+                file=sys.stderr,
+            )
+            selected_indices = selected_indices[:1]
+
         first_page = diagram.pages[selected_indices[0]]
-        surface = cairo.PDFSurface(output_pdf_path, first_page.page_w, first_page.page_h)
+        first_edges = [(edge, *compute_edge_polyline(edge, first_page)) for edge in first_page.edges]
+        init_w, init_h = first_page.page_w, first_page.page_h
+        if self.crop:
+            b0 = self._compute_page_bounds(first_page, first_edges)
+            if b0 is not None:
+                init_w = max(10.0, (b0[2] - b0[0]) + 2.0 * self.margin)
+                init_h = max(10.0, (b0[3] - b0[1]) + 2.0 * self.margin)
+
+        if is_svg:
+            surface: Any = cairo.SVGSurface(output_pdf_path, init_w, init_h)
+        else:
+            surface = cairo.PDFSurface(output_pdf_path, init_w, init_h)
         cr = cairo.Context(surface)
 
         for out_idx, page_idx in enumerate(selected_indices):
@@ -401,14 +611,16 @@ class DrawioPdfRenderer:
                     offset_x = -min_x + self.margin
                     offset_y = -min_y + self.margin
 
-            surface.set_size(page_w, page_h)
+            if not is_svg:
+                surface.set_size(page_w, page_h)
             if self._typst_engine is not None:
                 self._precompile_page_math(page)
 
             cr.save()
-            # Clean off-white canvas
-            cr.set_source_rgb(0.992, 0.994, 0.998)
-            cr.paint()
+            bg_col = self._resolve_background(page)
+            if bg_col is not None:
+                cr.set_source_rgba(*bg_col)
+                cr.paint()
             cr.translate(offset_x, offset_y)
 
             # Layer 1: Swimlanes
@@ -427,7 +639,7 @@ class DrawioPdfRenderer:
                 self._render_debug_overlay(cr, page_issues)
 
             cr.restore()
-            if out_idx < len(selected_indices) - 1:
+            if not is_svg and out_idx < len(selected_indices) - 1:
                 surface.show_page()
 
         surface.finish()
@@ -509,7 +721,7 @@ class DrawioPdfRenderer:
                 explicit_fs = _parse_float(node.style.get("fontSize"), 0.0) or None
                 explicit_fc = parse_color_rgba(node.style.get("fontColor"), default=None)
                 for idx, line in enumerate(lines):
-                    is_bold = ("<b>" in line.lower() or "<strong>" in line.lower())
+                    is_bold = is_whole_line_bold(line)
                     fs, col_hex = self._resolve_node_line_typography(
                         idx, is_bold, explicit_fs, explicit_fc
                     )
@@ -565,6 +777,7 @@ class DrawioPdfRenderer:
         underline: bool = False,
         align: Pango.Alignment = Pango.Alignment.LEFT,
         width_pt: Optional[float] = None,
+        hanging_indent_pt: float = 0.0,
     ) -> _PreparedLayout:
         layout = PangoCairo.create_layout(cr)
         style_tok = "Italic " if italic else ""
@@ -574,6 +787,8 @@ class DrawioPdfRenderer:
         if width_pt is not None:
             layout.set_width(int(max(10.0, width_pt) * Pango.SCALE))
             layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+        if hanging_indent_pt > 0.0 and align == Pango.Alignment.LEFT:
+            layout.set_indent(-int(round(hanging_indent_pt * Pango.SCALE)))
 
         typst_compiled_seq: List[Optional[CompiledMath]] = []
         markup_parts: List[str] = []
@@ -708,6 +923,8 @@ class DrawioPdfRenderer:
                 style.get("swimlaneFillColor", style.get("fillColor", "#F8FAFC")),
                 default=None,
             )
+            grad_col = parse_color_rgba(style.get("gradientColor"), default=None)
+            grad_dir = style.get("gradientDirection", "south")
             head_col = parse_color_rgba(
                 style.get("swimlaneHeadColor", "#1E293B"),
                 default=None,
@@ -718,7 +935,7 @@ class DrawioPdfRenderer:
 
             draw_rounded_rect(cr, x, y, w, h, 8.0)
             if fill_col is not None:
-                _set_source_rgba_alpha(cr, fill_col, opacity)
+                _apply_fill_source(cr, fill_col, grad_col, grad_dir, x, y, w, h, opacity)
                 cr.fill_preserve()
             if stroke_col is not None:
                 _set_source_rgba_alpha(cr, stroke_col, opacity)
@@ -766,12 +983,118 @@ class DrawioPdfRenderer:
     # Layer 2: Edge Strokes & Arrowheads
     # ------------------------------------------------------------------
 
+    def _trace_segment_with_jumps(
+        self,
+        cr: Any,
+        p0: Point,
+        p1: Point,
+        cross_pts: List[Point],
+        jump_mode: str,
+        move_start: bool,
+        jump_r: float = 5.5,
+    ) -> None:
+        if move_start:
+            cr.move_to(p0[0], p0[1])
+        if not cross_pts or jump_mode not in ("arc", "gap"):
+            cr.line_to(p1[0], p1[1])
+            return
+        dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+        slen = math.hypot(dx, dy)
+        if slen <= 2.0 * jump_r + 1.0:
+            cr.line_to(p1[0], p1[1])
+            return
+        ux, uy = dx / slen, dy / slen
+        nx, ny = -uy, ux
+        # Sort crossings strictly along segment direction
+        ordered: List[Tuple[float, Point]] = []
+        for cp in cross_pts:
+            proj = (cp[0] - p0[0]) * ux + (cp[1] - p0[1]) * uy
+            if jump_r + 1.0 < proj < slen - jump_r - 1.0:
+                ordered.append((proj, (p0[0] + proj * ux, p0[1] + proj * uy)))
+        ordered.sort(key=lambda item: item[0])
+        if not ordered:
+            cr.line_to(p1[0], p1[1])
+            return
+
+        last_proj = 0.0
+        for proj, mid in ordered:
+            if proj - jump_r <= last_proj + 0.5:
+                continue
+            pre = (mid[0] - jump_r * ux, mid[1] - jump_r * uy)
+            post = (mid[0] + jump_r * ux, mid[1] + jump_r * uy)
+            cr.line_to(pre[0], pre[1])
+            if jump_mode == "arc":
+                # Smooth semicircular bridge using two Bezier quarters
+                top_c1 = (pre[0] + jump_r * 0.55 * nx, pre[1] + jump_r * 0.55 * ny)
+                top = (mid[0] + jump_r * nx, mid[1] + jump_r * ny)
+                top_c2 = (top[0] - jump_r * 0.55 * ux, top[1] - jump_r * 0.55 * uy)
+                top_c3 = (top[0] + jump_r * 0.55 * ux, top[1] + jump_r * 0.55 * uy)
+                top_c4 = (post[0] + jump_r * 0.55 * nx, post[1] + jump_r * 0.55 * ny)
+                cr.curve_to(top_c1[0], top_c1[1], top_c2[0], top_c2[1], top[0], top[1])
+                cr.curve_to(top_c3[0], top_c3[1], top_c4[0], top_c4[1], post[0], post[1])
+            else:
+                cr.move_to(post[0], post[1])
+            last_proj = proj + jump_r
+        cr.line_to(p1[0], p1[1])
+
+    def _trace_orthogonal_path(
+        self,
+        cr: Any,
+        pts: List[Point],
+        rounded_r: float,
+        seg_jumps: Dict[int, List[Point]],
+        jump_mode: str,
+    ) -> None:
+        n = len(pts)
+        if n < 2:
+            return
+        if rounded_r <= 0.5 or n == 2:
+            for si in range(n - 1):
+                self._trace_segment_with_jumps(
+                    cr, pts[si], pts[si + 1], seg_jumps.get(si, []), jump_mode, move_start=(si == 0)
+                )
+            return
+
+        # Precompute corner pullback lengths
+        pull: List[float] = [0.0] * n
+        for i in range(1, n - 1):
+            len_prev = math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
+            len_next = math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+            pull[i] = min(rounded_r, len_prev * 0.45, len_next * 0.45)
+
+        cur_start = pts[0]
+        for si in range(n - 1):
+            a, b = pts[si], pts[si + 1]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            slen = math.hypot(dx, dy)
+            if slen <= 1e-3:
+                continue
+            ux, uy = dx / slen, dy / slen
+            seg_end = (b[0] - pull[si + 1] * ux, b[1] - pull[si + 1] * uy) if si + 1 < n - 1 else b
+            self._trace_segment_with_jumps(
+                cr, cur_start, seg_end, seg_jumps.get(si, []), jump_mode, move_start=(si == 0)
+            )
+            if si + 1 < n - 1 and pull[si + 1] > 0.5:
+                nxt = pts[si + 2]
+                ndx, ndy = nxt[0] - b[0], nxt[1] - b[1]
+                nlen = math.hypot(ndx, ndy)
+                if nlen > 1e-3:
+                    nux, nuy = ndx / nlen, ndy / nlen
+                    q_end = (b[0] + pull[si + 1] * nux, b[1] + pull[si + 1] * nuy)
+                    c1 = (seg_end[0] + (2.0 / 3.0) * (b[0] - seg_end[0]), seg_end[1] + (2.0 / 3.0) * (b[1] - seg_end[1]))
+                    c2 = (q_end[0] + (2.0 / 3.0) * (b[0] - q_end[0]), q_end[1] + (2.0 / 3.0) * (b[1] - q_end[1]))
+                    cr.curve_to(c1[0], c1[1], c2[0], c2[1], q_end[0], q_end[1])
+                    cur_start = q_end
+                    continue
+            cur_start = seg_end
+
     def _render_edge_paths(
         self,
         cr: Any,
         resolved_edges: List[Tuple[CellEdge, List[Point], bool]],
     ) -> None:
-        for edge, poly, is_curved in resolved_edges:
+        jump_map = find_edge_crossings_for_jumps(resolved_edges)
+        for edge_idx, (edge, poly, is_curved) in enumerate(resolved_edges):
             if len(poly) < 2:
                 continue
             style = edge.style
@@ -780,21 +1103,59 @@ class DrawioPdfRenderer:
             opacity = _parse_opacity(style, "opacity", 1.0) * _parse_opacity(
                 style, "strokeOpacity", 1.0
             )
+            end_arrow = style.get("endArrow", "classic")
+            end_fill = style.get("endFill", "1") != "0"
+            start_arrow = style.get("startArrow", "none")
+            start_fill = style.get("startFill", "1") != "0"
+
+            start_ret = _arrow_retract(start_arrow, start_fill, stroke_w)
+            end_ret = _arrow_retract(end_arrow, end_fill, stroke_w)
+
+            effective_jump = (
+                self.jump_style
+                if self.jump_style is not None
+                else style.get("jumpStyle", "none")
+            ).lower()
+            seg_jumps: Dict[int, List[Point]] = {}
+            if effective_jump in ("arc", "gap") and edge_idx in jump_map:
+                for sj, cpt in jump_map[edge_idx]:
+                    seg_jumps.setdefault(sj, []).append(cpt)
 
             cr.new_path()
             if is_curved and len(poly) >= 2:
                 segs = compute_bezier_controls(poly)
-                cr.move_to(segs[0][0][0], segs[0][0][1])
-                for _p0, c1, c2, p3 in segs:
-                    cr.curve_to(c1[0], c1[1], c2[0], c2[1], p3[0], p3[1])
                 end_from = segs[-1][2] if math.hypot(segs[-1][3][0] - segs[-1][2][0], segs[-1][3][1] - segs[-1][2][1]) > 1e-2 else segs[-1][0]
                 end_tip = segs[-1][3]
                 start_from = segs[0][1] if math.hypot(segs[0][1][0] - segs[0][0][0], segs[0][1][1] - segs[0][0][1]) > 1e-2 else segs[0][3]
                 start_tip = segs[0][0]
+
+                draw_segs = list(segs)
+                if start_ret > 0.0:
+                    p0, c1, c2, p3 = draw_segs[0]
+                    dx, dy = start_from[0] - p0[0], start_from[1] - p0[1]
+                    slen = math.hypot(dx, dy)
+                    if slen > start_ret + 0.5:
+                        p0_new = (p0[0] + dx * (start_ret / slen), p0[1] + dy * (start_ret / slen))
+                        draw_segs[0] = (p0_new, c1, c2, p3)
+                if end_ret > 0.0:
+                    p0, c1, c2, p3 = draw_segs[-1]
+                    dx, dy = end_from[0] - p3[0], end_from[1] - p3[1]
+                    slen = math.hypot(dx, dy)
+                    if slen > end_ret + 0.5:
+                        p3_new = (p3[0] + dx * (end_ret / slen), p3[1] + dy * (end_ret / slen))
+                        draw_segs[-1] = (p0, c1, c2, p3_new)
+
+                cr.move_to(draw_segs[0][0][0], draw_segs[0][0][1])
+                for _p0, c1, c2, p3 in draw_segs:
+                    cr.curve_to(c1[0], c1[1], c2[0], c2[1], p3[0], p3[1])
             else:
-                cr.move_to(poly[0][0], poly[0][1])
-                for pt in poly[1:]:
-                    cr.line_to(pt[0], pt[1])
+                draw_poly = _retract_polyline(poly, start_ret, end_ret)
+                rounded_r = (
+                    _parse_float(style.get("arcSize"), 10.0)
+                    if style.get("rounded") == "1"
+                    else 0.0
+                )
+                self._trace_orthogonal_path(cr, draw_poly, rounded_r, seg_jumps, effective_jump)
                 end_from, end_tip = poly[-2], poly[-1]
                 start_from, start_tip = poly[1], poly[0]
 
@@ -802,19 +1163,15 @@ class DrawioPdfRenderer:
                 _set_source_rgba_alpha(cr, stroke_col, opacity)
                 cr.set_line_width(stroke_w)
                 cr.set_line_join(cairo.LINE_JOIN_ROUND)
+                cr.set_line_cap(cairo.LINE_CAP_ROUND)
                 if style.get("dashed") == "1":
                     cr.set_dash(_dash_pattern(style, [6.0, 4.0]))
                 cr.stroke()
                 cr.set_dash([])
 
-                end_arrow = style.get("endArrow", "classic")
-                end_fill = style.get("endFill", "1") != "0"
                 draw_arrowhead(
                     cr, end_from, end_tip, stroke_col, opacity, end_arrow, end_fill, stroke_w
                 )
-
-                start_arrow = style.get("startArrow", "none")
-                start_fill = style.get("startFill", "1") != "0"
                 draw_arrowhead(
                     cr, start_from, start_tip, stroke_col, opacity, start_arrow, start_fill, stroke_w
                 )
@@ -846,20 +1203,20 @@ class DrawioPdfRenderer:
                 continue
 
             fill_col = parse_color_rgba(style.get("fillColor", "#FFFFFF"), default=None)
+            grad_col = parse_color_rgba(style.get("gradientColor"), default=None)
+            grad_dir = style.get("gradientDirection", "south")
             stroke_col = parse_color_rgba(style.get("strokeColor", "#2563EB"), default=None)
             stroke_w = _parse_float(style.get("strokeWidth"), 1.5)
             fill_alpha = opacity * _parse_opacity(style, "fillOpacity", 1.0)
             stroke_alpha = opacity * _parse_opacity(style, "strokeOpacity", 1.0)
 
-            # Subtle drop shadow (skip only when shadow=0 explicitly)
+            # Pure-vector multi-layer soft drop shadow (skip only when shadow=0 explicitly)
             if style.get("shadow", "1") != "0" and fill_col is not None:
-                _trace_shape(cr, shape, x + 2.0, y + 2.5, w, h, style)
-                cr.set_source_rgba(0.06, 0.09, 0.16, 0.055 * opacity)
-                cr.fill()
+                _draw_soft_shadow(cr, shape, x, y, w, h, style, opacity)
 
             _trace_shape(cr, shape, x, y, w, h, style)
             if fill_col is not None:
-                _set_source_rgba_alpha(cr, fill_col, fill_alpha)
+                _apply_fill_source(cr, fill_col, grad_col, grad_dir, x, y, w, h, fill_alpha)
                 cr.fill_preserve()
             if stroke_col is not None:
                 _set_source_rgba_alpha(cr, stroke_col, stroke_alpha)
@@ -883,6 +1240,33 @@ class DrawioPdfRenderer:
                 _set_source_rgba_alpha(cr, stroke_col, stroke_alpha)
                 cr.set_line_width(stroke_w)
                 cr.stroke()
+
+            # Inner side bars for process shape
+            if shape == "process" and stroke_col is not None:
+                bar = min(w * 0.14, _parse_float(style.get("size"), 12.0))
+                cr.new_path()
+                cr.move_to(x + bar, y)
+                cr.line_to(x + bar, y + h)
+                cr.move_to(x + w - bar, y)
+                cr.line_to(x + w - bar, y + h)
+                _set_source_rgba_alpha(cr, stroke_col, stroke_alpha)
+                cr.set_line_width(stroke_w)
+                cr.stroke()
+
+            # Folded corner flap for note shape
+            if shape == "note":
+                fold = min(w * 0.28, h * 0.35, _parse_float(style.get("size"), 16.0))
+                cr.new_path()
+                cr.move_to(x + w - fold, y)
+                cr.line_to(x + w - fold, y + fold)
+                cr.line_to(x + w, y + fold)
+                cr.close_path()
+                cr.set_source_rgba(0.06, 0.09, 0.16, 0.08 * opacity)
+                cr.fill_preserve()
+                if stroke_col is not None:
+                    _set_source_rgba_alpha(cr, stroke_col, stroke_alpha)
+                    cr.set_line_width(stroke_w)
+                    cr.stroke()
 
             self._render_node_text(cr, node, shape, x, y, w, h)
             cr.restore()
@@ -941,6 +1325,77 @@ class DrawioPdfRenderer:
             self._show_prepared_layout(cr, p, x, curr_y)
             curr_y += p.height + gap
 
+    def _measure_bullet_indent(
+        self, cr: Any, plain_prefix: str, font_size_pt: float, weight: str, italic: bool
+    ) -> float:
+        layout = PangoCairo.create_layout(cr)
+        style_tok = "Italic " if italic else ""
+        desc_str = f"{self.font_family} {weight} {style_tok}{font_size_pt:.2f}".strip()
+        layout.set_font_description(Pango.FontDescription(desc_str))
+        layout.set_text(plain_prefix, -1)
+        _, lr = layout.get_pixel_extents()
+        return float(lr.width)
+
+    def _build_node_line_specs(
+        self,
+        cr: Any,
+        raw_lines: List[str],
+        shape: str,
+        style: Dict[str, str],
+        avail_w: float,
+        font_scale: float,
+    ) -> Tuple[List[_PreparedLayout], List[float], List[float]]:
+        align_name = style.get("align", "center").lower()
+        base_align = {
+            "left": Pango.Alignment.LEFT,
+            "right": Pango.Alignment.RIGHT,
+        }.get(align_name, Pango.Alignment.CENTER)
+
+        explicit_fs = _parse_float(style.get("fontSize"), 0.0) or None
+        explicit_fc = parse_color_rgba(style.get("fontColor"), default=None)
+        fstyle = int(_parse_float(style.get("fontStyle"), 0.0))
+        italic = bool(fstyle & 2)
+        underline = bool(fstyle & 4)
+        bullet_re = re.compile(r"^(\s*(?:[•▪▸◦‣\-–*]\s+|\d+[.)、]\s+))")
+
+        preps: List[_PreparedLayout] = []
+        heights: List[float] = []
+        extra_pads: List[float] = []
+        for idx, rl in enumerate(raw_lines):
+            pure_display = is_pure_display_math(rl, inline_dollar=self.inline_dollar)
+            whole_bold = bool(fstyle & 1) or is_whole_line_bold(rl)
+            fs, col_hex = self._resolve_node_line_typography(
+                idx, whole_bold, explicit_fs, explicit_fc
+            )
+            fs *= font_scale
+            weight = "Bold" if whole_bold else "Regular"
+            line_align = Pango.Alignment.CENTER if pure_display else base_align
+
+            hang_pt = 0.0
+            if line_align == Pango.Alignment.LEFT and not pure_display:
+                plain_start = re.sub(r"<[^>]+>", "", rl)
+                bm = bullet_re.match(plain_start)
+                if bm:
+                    hang_pt = self._measure_bullet_indent(cr, bm.group(1), fs, weight, italic)
+                    hang_pt = min(hang_pt, avail_w * 0.28)
+
+            prep = self._prepare_line_layout(
+                cr,
+                [rl],
+                font_size_pt=fs,
+                weight=weight,
+                color_hex=col_hex,
+                italic=italic,
+                underline=underline,
+                align=line_align,
+                width_pt=avail_w,
+                hanging_indent_pt=hang_pt,
+            )
+            preps.append(prep)
+            heights.append(max(11.0 * font_scale, prep.height))
+            extra_pads.append(2.0 if pure_display else 0.0)
+        return (preps, heights, extra_pads)
+
     def _render_node_text(
         self, cr: Any, node: CellNode, shape: str, x: float, y: float, w: float, h: float
     ) -> None:
@@ -948,56 +1403,74 @@ class DrawioPdfRenderer:
         if not raw_lines:
             return
         style = node.style
-        align_name = style.get("align", "center").lower()
-        align = {
-            "left": Pango.Alignment.LEFT,
-            "right": Pango.Alignment.RIGHT,
-        }.get(align_name, Pango.Alignment.CENTER)
         valign = style.get("verticalAlign", "middle").lower()
 
-        explicit_fs = _parse_float(style.get("fontSize"), 0.0) or None
-        explicit_fc = parse_color_rgba(style.get("fontColor"), default=None)
-        fstyle = int(_parse_float(style.get("fontStyle"), 0.0))
-
-        pad_x = 12.0 if shape not in ("rhombus", "ellipse") else max(10.0, w * 0.16)
-        avail_w = max(24.0, w - 2.0 * pad_x)
+        global_sp = _parse_float(style.get("spacing"), 0.0)
+        default_px = 12.0 if shape not in ("rhombus", "ellipse", "triangle", "hexagon", "cloud") else max(10.0, w * 0.16)
+        pad_l = _parse_float(style.get("spacingLeft"), default_px) + global_sp
+        pad_r = _parse_float(style.get("spacingRight"), default_px) + global_sp
+        pad_t = _parse_float(style.get("spacingTop"), 7.0) + global_sp
+        pad_b = _parse_float(style.get("spacingBottom"), 7.0) + global_sp
+        if shape == "process":
+            bar = min(w * 0.14, _parse_float(style.get("size"), 12.0))
+            pad_l = max(pad_l, bar + 6.0)
+            pad_r = max(pad_r, bar + 6.0)
+        elif shape in ("hexagon", "trapezoid"):
+            raw_sz = _parse_float(style.get("size"), 0.18)
+            inset = min(0.4 * w, raw_sz * w if raw_sz <= 1.0 else raw_sz)
+            pad_l = max(pad_l, inset + 4.0)
+            pad_r = max(pad_r, inset + 4.0)
+        elif shape == "parallelogram":
+            skew = min(w * 0.2, _parse_float(style.get("size"), 20.0))
+            pad_l = max(pad_l, skew + 4.0)
+            pad_r = max(pad_r, skew + 4.0)
+        avail_w = max(24.0, w - pad_l - pad_r)
+        avail_h = max(16.0, h - pad_t - pad_b)
         line_gap = 3.5
 
-        preps: List[_PreparedLayout] = []
-        for idx, rl in enumerate(raw_lines):
-            is_bold = bool(fstyle & 1) or ("<b>" in rl.lower()) or ("<strong>" in rl.lower())
-            fs, col_hex = self._resolve_node_line_typography(
-                idx, is_bold, explicit_fs, explicit_fc
-            )
-            weight = "Bold" if is_bold else "Regular"
-            preps.append(
-                self._prepare_line_layout(
-                    cr,
-                    [rl],
-                    font_size_pt=fs,
-                    weight=weight,
-                    color_hex=col_hex,
-                    italic=bool(fstyle & 2),
-                    underline=bool(fstyle & 4),
-                    align=align,
-                    width_pt=avail_w,
+        preps, heights, extra_pads = self._build_node_line_specs(
+            cr, raw_lines, shape, style, avail_w, font_scale=1.0
+        )
+        total_text_h = (
+            sum(heights)
+            + sum(2.0 * ep for ep in extra_pads)
+            + line_gap * max(0, len(heights) - 1)
+        )
+
+        # Anti-overflow: first tighten line spacing, then gently scale font down to 0.78x.
+        if total_text_h > avail_h + 2.0:
+            if len(heights) > 1:
+                excess = total_text_h - avail_h
+                line_gap = max(1.5, line_gap - excess / (len(heights) - 1))
+                total_text_h = (
+                    sum(heights)
+                    + sum(2.0 * ep for ep in extra_pads)
+                    + line_gap * max(0, len(heights) - 1)
                 )
-            )
+            if total_text_h > avail_h + 2.0:
+                font_scale = max(0.78, avail_h / total_text_h)
+                preps, heights, extra_pads = self._build_node_line_specs(
+                    cr, raw_lines, shape, style, avail_w, font_scale=font_scale
+                )
+                total_text_h = (
+                    sum(heights)
+                    + sum(2.0 * ep for ep in extra_pads)
+                    + line_gap * max(0, len(heights) - 1)
+                )
 
-        heights = [max(13.0, p.height) for p in preps]
-        total_text_h = sum(heights) + line_gap * max(0, len(heights) - 1)
         if valign == "top":
-            curr_y = y + 7.0
+            curr_y = y + pad_t
         elif valign == "bottom":
-            curr_y = y + max(7.0, h - total_text_h - 7.0)
+            curr_y = y + max(pad_t, h - pad_b - total_text_h)
         else:
-            curr_y = y + max(7.0, (h - total_text_h) / 2.0)
+            curr_y = y + max(pad_t, (h - total_text_h) / 2.0)
 
-        for p, lh in zip(preps, heights):
+        for p, lh, ep in zip(preps, heights, extra_pads):
+            curr_y += ep
             if curr_y + lh > y + h + 4.0 and shape != "rhombus":
                 break
-            self._show_prepared_layout(cr, p, x + pad_x, curr_y)
-            curr_y += lh + line_gap
+            self._show_prepared_layout(cr, p, x + pad_l, curr_y)
+            curr_y += lh + ep + line_gap
 
     # ------------------------------------------------------------------
     # Layer 4: Edge Labels (Inline & Attached edgeLabel Children)

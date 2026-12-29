@@ -112,3 +112,63 @@ def test_render_compressed_drawio_e2e(tmp_path: Path):
     assert r.render(str(src), str(dst)) is True
     assert "压缩格式测试" in _pdf_text(dst)
     assert _pdf_has_raster_images(dst) is False
+
+
+def test_render_v21_visual_features_pdf_and_svg(tmp_path: Path):
+    import xml.etree.ElementTree as ET
+
+    b = DrawioBuilder("V21Showcase", width=1200, height=800)
+    b.add_title("t", "v2.1.0 视觉增强综合测试", "渐变、13 种图形、胶囊、圆角折线、空心箭头、跳线拱桥、局部着色与悬挂缩进", 40, 14, 1120, 56)
+
+    # New shapes + gradient + capsule
+    b.add_node("h1", ["<b>六边形</b>"], 50, 100, 160, 70, shape="hexagon", fill_color="#DBEAFE", gradient_color="#93C5FD", stroke_color="#1D4ED8")
+    b.add_node("tr1", ["<b>梯形</b>"], 250, 100, 160, 70, shape="trapezoid", fill_color="#FEF3C7", gradient_color="#FCD34D", stroke_color="#D97706")
+    b.add_node("tri1", ["<b>三角</b>"], 450, 100, 120, 80, shape="triangle", fill_color="#DCFCE7", stroke_color="#15803D")
+    b.add_node("doc1", ["<b>文档</b>"], 610, 100, 150, 80, shape="document", fill_color="#F3E8FF", stroke_color="#7E22CE")
+    b.add_node("proc1", ["<b>子流程</b>"], 800, 100, 160, 70, shape="process", fill_color="#E0F2FE", stroke_color="#0284C7")
+    b.add_node("note1", ["<b>便签</b>"], 1000, 100, 150, 80, shape="note", fill_color="#FEF9C3", stroke_color="#CA8A04")
+    b.add_node("cld1", ["<b>云端</b>"], 50, 220, 180, 95, shape="cloud", fill_color="#F1F5F9", stroke_color="#475569")
+
+    # Capsule (arcSize=50), hanging indent + inline color/bold + display math auto-center + overflow shrink
+    cap_cell = b.add_node("cap", ["<b>全圆角胶囊</b>"], 270, 240, 180, 56, shape="rounded", fill_color="#FCE7F3", stroke_color="#DB2777")
+    cap_cell.set("style", cap_cell.get("style", "").replace("arcSize=8", "arcSize=50"))
+
+    b.add_node(
+        "rich",
+        [
+            "<b>富文本与排版精修</b>",
+            '• <b>局部加粗</b>：<font color="#DC2626">红色告警</font> 与 <span style="color:#059669;font-weight:bold;">绿色正常</span>，续行应自动悬挂缩进对齐文字起点',
+            r"$$J = \int_{t_1}^{t_2} \|\omega - \hat{\omega}\|_2^2\,dt$$",
+            "• <b>溢出缩放</b>：当内容较多时自动压缩行距并按比例微缩字号以防裁切",
+        ],
+        500, 215, 420, 150,
+        shape="rounded", fill_color="#FFFFFF", gradient_color="#F8FAFC", stroke_color="#334155",
+    )
+
+    # Rounded orthogonal edge + hollow diamond arrow + jump arc crossing
+    b.add_node("ea", ["A"], 80, 440, 100, 50)
+    b.add_node("eb", ["B"], 460, 580, 100, 50)
+    b.add_node("ec", ["C"], 270, 400, 100, 50)
+    b.add_node("ed", ["D"], 270, 620, 100, 50)
+    b.add_edge("je1", "ea", "eb", "", (1.0, 0.5), (0.0, 0.5), waypoints=[(320, 465), (320, 605)], rounded=True, end_arrow="diamond")
+    e_cross = b.add_edge("je2", "ec", "ed", "", (0.5, 1.0), (0.5, 0.0), jump_style="arc", stroke_color="#DC2626")
+    e_cross.set("style", e_cross.get("style", "") + "endFill=0;")
+
+    src = tmp_path / "v21.drawio"
+    b.save(str(src))
+
+    pdf_out = tmp_path / "v21.pdf"
+    r_pdf = DrawioPdfRenderer(math_backend="auto", background="transparent")
+    assert r_pdf.render(str(src), str(pdf_out)) is True
+    assert pdf_out.exists() and _pdf_has_raster_images(pdf_out) is False
+    txt = _pdf_text(pdf_out)
+    assert "视觉增强综合测试" in txt
+    assert "全圆角胶囊" in txt
+    assert "红色告警" in txt
+
+    svg_out = tmp_path / "v21.svg"
+    r_svg = DrawioPdfRenderer(math_backend="auto", background="transparent", crop=True, margin=16.0)
+    assert r_svg.render(str(src), str(svg_out)) is True
+    svg_text = svg_out.read_text(encoding="utf-8")
+    assert "<image" not in svg_text.lower()
+    ET.fromstring(svg_text)  # must be well-formed XML

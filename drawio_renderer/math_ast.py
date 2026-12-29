@@ -93,8 +93,26 @@ class Matrix:
     rows: Tuple[Tuple["MathNode", ...], ...]
 
 
+@dataclass(frozen=True)
+class Binom:
+    n: "MathNode"
+    k: "MathNode"
+
+
+@dataclass(frozen=True)
+class Stack:
+    kind: str  # "overset" | "underset"
+    base: "MathNode"
+    script: "MathNode"
+
+
+@dataclass(frozen=True)
+class BoldMath:
+    body: "MathNode"
+
+
 MathNode = Union[
-    Seq, Var, Number, Text, Symbol, Func, Space, Accent, Script, Frac, Sqrt, Delim, Matrix
+    Seq, Var, Number, Text, Symbol, Func, Space, Accent, Script, Frac, Sqrt, Delim, Matrix, Binom, Stack, BoldMath
 ]
 
 
@@ -224,6 +242,15 @@ _SYM_PANGO: Dict[str, str] = {
     r"\infty": "∞",
     r"\partial": "∂",
     r"\nabla": "∇",
+    r"\ell": "ℓ",
+    r"\top": "⊤",
+    r"\dagger": "†",
+    r"\star": "⋆",
+    r"\ast": "*",
+    r"\triangleq": "≜",
+    r"\coloneqq": "≔",
+    r"\implies": "⇒",
+    r"\iff": "⇔",
     r"\perp": "⊥",
     r"\parallel": "∥",
     r"\circ": "°",
@@ -299,6 +326,15 @@ _SYM_TYPST: Dict[str, str] = {
     r"\infty": "infinity",
     r"\partial": "partial",
     r"\nabla": "nabla",
+    r"\ell": "ell",
+    r"\top": "top",
+    r"\dagger": "dagger",
+    r"\star": "star",
+    r"\ast": "ast",
+    r"\triangleq": "eq.delta",
+    r"\coloneqq": "colon.eq",
+    r"\implies": "==>",
+    r"\iff": "<==>",
     r"\perp": "perp",
     r"\parallel": "parallel",
     r"\circ": "degree",
@@ -403,7 +439,11 @@ _CAL_MAP: Dict[str, str] = {
 }
 
 _SKIP_SIZE_CMDS = frozenset(
-    {"big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr", "displaystyle", "textstyle", "scriptstyle"}
+    {
+        "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr",
+        "biggl", "biggr", "Biggl", "Biggr", "displaystyle", "textstyle",
+        "scriptstyle", "limits",
+    }
 )
 
 _SPACE_CMDS: Dict[str, str] = {
@@ -741,10 +781,25 @@ class _LatexParser:
             if name in _ACCENT_CMDS:
                 body = self._parse_required_arg()
                 return Accent(kind=_ACCENT_CMDS[name], body=body)
+            if name == "bm":
+                body = self._parse_required_arg()
+                return BoldMath(body=body)
             if name in ("frac", "dfrac", "tfrac"):
                 num = self._parse_required_arg()
                 den = self._parse_required_arg()
                 return Frac(num=num, den=den)
+            if name == "binom":
+                n_node = self._parse_required_arg()
+                k_node = self._parse_required_arg()
+                return Binom(n=n_node, k=k_node)
+            if name in ("overset", "stackrel"):
+                top_node = self._parse_required_arg()
+                base_node = self._parse_required_arg()
+                return Stack(kind="overset", base=base_node, script=top_node)
+            if name == "underset":
+                bot_node = self._parse_required_arg()
+                base_node = self._parse_required_arg()
+                return Stack(kind="underset", base=base_node, script=bot_node)
             if name == "sqrt":
                 idx_raw = self._read_optional_bracket()
                 idx_node = parse_latex(idx_raw) if idx_raw is not None else None
@@ -850,6 +905,12 @@ def _pango_plain_text(node: MathNode) -> str:
         return " ; ".join(
             ", ".join(_pango_plain_text(c) for c in row) for row in node.rows
         )
+    if isinstance(node, Binom):
+        return f"C({_pango_plain_text(node.n)}, {_pango_plain_text(node.k)})"
+    if isinstance(node, Stack):
+        return _pango_plain_text(node.base)
+    if isinstance(node, BoldMath):
+        return _pango_plain_text(node.body)
     return ""
 
 
@@ -969,6 +1030,19 @@ def _render_pango_inner(node: MathNode, large_op_font: str) -> str:
             return "{" + "; ".join(row_strs) + "}"
         return "; ".join(row_strs)
 
+    if isinstance(node, Binom):
+        return f"binom({_render_pango_inner(node.n, large_op_font)}, {_render_pango_inner(node.k, large_op_font)})"
+
+    if isinstance(node, Stack):
+        base_s = _render_pango_inner(node.base, large_op_font)
+        scr_s = _render_pango_inner(node.script, large_op_font)
+        if node.kind == "overset":
+            return f"{base_s}<sup>{scr_s}</sup>"
+        return f"{base_s}<sub>{scr_s}</sub>"
+
+    if isinstance(node, BoldMath):
+        return f"<b>{_render_pango_inner(node.body, large_op_font)}</b>"
+
     return ""
 
 
@@ -1023,10 +1097,54 @@ def _typst_join(parts: List[str]) -> str:
     return out
 
 
+def _is_norm_bar(node: MathNode) -> bool:
+    return isinstance(node, Symbol) and node.cmd == r"\|"
+
+
+def _is_norm_bar_script(node: MathNode) -> bool:
+    return isinstance(node, Script) and _is_norm_bar(node.base)
+
+
+def _format_typst_seq(items: Tuple[MathNode, ...]) -> str:
+    """Render a sequence while collapsing paired `\\| ... \\|` (and trailing scripts) into `norm(...)`."""
+    parts: List[str] = []
+    i = 0
+    n = len(items)
+    while i < n:
+        it = items[i]
+        if _is_norm_bar(it):
+            # Look ahead for matching closing `\|` or `\|` with sub/sup script
+            close_idx = -1
+            for j in range(i + 1, n):
+                cand = items[j]
+                if _is_norm_bar(cand) or _is_norm_bar_script(cand):
+                    close_idx = j
+                    break
+            if close_idx != -1 and close_idx > i + 1:
+                inner_items = items[i + 1 : close_idx]
+                inner_str = _format_typst_seq(inner_items)
+                norm_str = f"norm({inner_str})"
+                close_node = items[close_idx]
+                if isinstance(close_node, Script):
+                    if close_node.sub is not None:
+                        norm_str += f"_{_typst_wrap_group(ast_to_typst(close_node.sub))}"
+                    if close_node.sup is not None:
+                        if _is_circ_sup(close_node.sup):
+                            norm_str += "^degree"
+                        else:
+                            norm_str += f"^{_typst_wrap_group(ast_to_typst(close_node.sup))}"
+                parts.append(norm_str)
+                i = close_idx + 1
+                continue
+        parts.append(ast_to_typst(it))
+        i += 1
+    return _typst_join(parts)
+
+
 def ast_to_typst(node: MathNode) -> str:
     """Compile a parsed LaTeX math AST node into Typst Math syntax."""
     if isinstance(node, Seq):
-        return _typst_join([ast_to_typst(it) for it in node.items])
+        return _format_typst_seq(node.items)
 
     if isinstance(node, Var):
         return node.name
@@ -1141,5 +1259,18 @@ def ast_to_typst(node: MathNode) -> str:
         if delim == "#none":
             return f"mat(delim: #none, {'; '.join(rows_s)})"
         return f'mat(delim: "{delim}", {"; ".join(rows_s)})'
+
+    if isinstance(node, Binom):
+        return f"binom({ast_to_typst(node.n)}, {ast_to_typst(node.k)})"
+
+    if isinstance(node, Stack):
+        base_s = ast_to_typst(node.base)
+        scr_s = ast_to_typst(node.script)
+        if node.kind == "overset":
+            return f"limits({base_s})^{_typst_wrap_group(scr_s)}"
+        return f"limits({base_s})_{_typst_wrap_group(scr_s)}"
+
+    if isinstance(node, BoldMath):
+        return f"bold({ast_to_typst(node.body)})"
 
     return ""

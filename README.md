@@ -9,15 +9,16 @@
 ## 核心特性
 
 1. **双后端纯矢量数学排版（Typst + Pango AST）**
-   - 自研递归下降 LaTeX AST 解析器（[math_ast.py](drawio_renderer/math_ast.py)），支持嵌套花括号、上下标、分式、根号、矩阵（`bmatrix`/`pmatrix`/`cases`）、重音符号、`\mathbf`/`\mathcal`/`\mathbb` 及不等号 `<`/`>` 安全转义。
-   - **默认 `auto` 模式（推荐）**：优先使用 `typst` + `librsvg` 批量编译数学公式为纯矢量 SVG，通过精确基线测量与 `Pango.attr_shape_new` 实现中文与 Typst 公式同行无缝混排与自动折行。
+   - 自研递归下降 LaTeX AST 解析器（[math_ast.py](drawio_renderer/math_ast.py)），支持嵌套花括号、上下标、分式、根号、二项式 `\binom`、`\overset`/`\underset`、矩阵（`bmatrix`/`pmatrix`/`cases`）、重音符号、`\mathbf`/`\bm`/`\mathcal`/`\mathbb`、常用关系/逻辑符号（`\triangleq`/`\coloneqq`/`\ell`/`\top`/`\implies`/`\iff`）及不等号 `<`/`>` 安全转义；Typst 后端自动将配对 `\|...\|` 紧凑编译为 `norm(...)`。
+   - **默认 `auto` 模式（推荐）**：优先使用 `typst` + `librsvg` 批量编译数学公式为纯矢量 SVG，通过精确基线测量、可调 `--math-scale` 光学字号（默认 `1.12`）与 `Pango.attr_shape_new` 实现中文与 Typst 公式同行无缝混排、自动折行、局部加粗/着色保真与块级 `$$...$$` 自动居中。
    - **`pango` 模式**：零 Typst 依赖的轻量化排版路径，公式内部使用 `DejaVu Serif` 与 OpenType GPOS 组合重音定位。
    - 支持 `\( ... \)`、`$$ ... $$`，可选开启 `--inline-dollar`（内置护栏避免误伤 `$TUNE / $SYSID` 与 `$5` 等文本）。
-2. **通用 Draw.io 兼容**
+2. **出版级视觉还原与通用 Draw.io 兼容**
+   - 支持输出纯矢量 **PDF** 与 **SVG**（`-o out.svg` / `batch --format svg`）；支持**透明背景**（`--transparent`）、`paper`、`white`、自定义 `#RRGGBB` 及自动读取 `<mxGraphModel background="...">`。
    - 支持**压缩**（`base64 + raw deflate + URL-encoded`）与**未压缩** `.drawio` 文件，支持**多页** `<mxfile>` 与独立 `<mxGraphModel>`。
    - 支持 `<object>` / `<UserObject>` 包装节点、递归 `parent` 相对坐标展开（泳道/透明 `group` 嵌套）、独立 `edgeLabel` 子标签与自由端点边（`sourcePoint` / `targetPoint`）。
-   - 支持水平与垂直泳道（`horizontal=0`）、圆角/直角矩形（遵循 `arcSize`）、菱形（`rhombus`）、椭圆（`ellipse`）、圆柱（`cylinder`/`cylinder3`）、平行四边形（`parallelogram`）、多行自由文本。
-   - 支持 `fontSize`、`fontColor`、`fontStyle`（粗体/斜体/下划线）、`align`、`verticalAlign`、`opacity`/`fillOpacity`/`strokeOpacity`、`shadow`、`rotation`、直线/正交折线/三次贝塞尔曲线（`curved=1`）、多种实心/空心箭头（`classic`/`block`/`open`/`diamond`/`oval`）。
+   - 支持水平与垂直泳道（`horizontal=0`）、圆角/直角矩形（遵循完整 `arcSize`，含胶囊 `arcSize=50`）、菱形（`rhombus`）、椭圆（`ellipse`）、圆柱（`cylinder`/`cylinder3`）、平行四边形（`parallelogram`）、六边形（`hexagon`）、梯形（`trapezoid`）、三角形（`triangle`）、波浪文档（`document`）、双线子流程（`process`）、折角便签（`note`）、云朵（`cloud`）与多行自由文本。
+   - 支持纯矢量四向线性渐变（`gradientColor` / `gradientDirection`）、多层柔和矢量阴影、`fontSize`、`fontColor`、`<font color>` / `<span style="color:...">` 局部着色、项目符号悬挂缩进、文本防溢出自动微缩、`spacing*`、`opacity`/`fillOpacity`/`strokeOpacity`、`rotation`、正交圆角拐弯（`rounded=1`）、三次贝塞尔曲线（`curved=1`）、箭头端点精准回缩与交叉跳线拱桥/留白（`jumpStyle=arc|gap`）。
    - 支持 `--crop` 与 `--margin` 自动按内容包围盒裁剪画布，以及 `--pages` 多页筛选。
 3. **升级版平面性与布局质量门禁（`check`）**
    - 不依赖 Cairo/GTK/Typst 即可高速运行，检测 5 类问题：边交叉/T 型交叉（`edge_crossing`）、共线重叠（`edge_overlap`）、边穿节点（`edge_node_collision`）、标签遮挡（`label_overlap`）与画布越界（`canvas_overflow`）。
@@ -75,7 +76,7 @@ uv run --no-sync drawio2pdf convert input.drawio -o output.pdf \
     --math-backend typst --crop --margin 16 --pages 1,3-4 --debug-overlay
 ```
 
-常用参数：`--font`、`--math-font`、`--math-backend {auto,typst,pango}`、`--pages`、`--crop`、`--margin`、`--inline-dollar`、`--strict`、`--debug-overlay`、`-q`。
+常用参数：`--font`、`--math-font`、`--math-backend {auto,typst,pango}`、`--math-scale`、`--background`、`--transparent`、`--jump-style {none,arc,gap}`、`--pages`、`--crop`、`--margin`、`--inline-dollar`、`--strict`、`--debug-overlay`、`-q`。输出路径以 `.svg` 结尾时自动导出纯矢量 SVG。
 
 ### 2. 几何与布局检查（`check`）
 

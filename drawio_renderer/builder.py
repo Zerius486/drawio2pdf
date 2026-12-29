@@ -19,6 +19,13 @@ _SHAPE_STYLES = {
     "ellipse": "ellipse;whiteSpace=wrap;html=1;",
     "cylinder": "shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=14;",
     "parallelogram": "shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;size=20;",
+    "hexagon": "shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;size=0.18;",
+    "trapezoid": "shape=trapezoid;perimeter=trapezoidPerimeter;whiteSpace=wrap;html=1;size=0.18;",
+    "triangle": "triangle;whiteSpace=wrap;html=1;",
+    "document": "shape=document;whiteSpace=wrap;html=1;boundedLbl=1;size=0.22;",
+    "process": "shape=process;whiteSpace=wrap;html=1;backgroundOutline=1;",
+    "note": "shape=note;whiteSpace=wrap;html=1;backgroundOutline=1;size=16;",
+    "cloud": "ellipse;shape=cloud;whiteSpace=wrap;html=1;",
 }
 
 
@@ -43,7 +50,13 @@ class DrawioBuilder:
         self._page_count = 0
         self.add_page(name, width=width, height=height)
 
-    def add_page(self, name: str, width: Optional[int] = None, height: Optional[int] = None) -> ET.Element:
+    def add_page(
+        self,
+        name: str,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        background: Optional[str] = None,
+    ) -> ET.Element:
         """Append a new <diagram> page and make it the active target for add_* methods."""
         self._page_count += 1
         w = int(width if width is not None else self.width)
@@ -53,27 +66,26 @@ class DrawioBuilder:
             "diagram",
             {"id": f"diag_{self._page_count}_{name}", "name": name},
         )
-        self.model = ET.SubElement(
-            self.diagram,
-            "mxGraphModel",
-            {
-                "dx": str(w),
-                "dy": str(h),
-                "grid": "1",
-                "gridSize": "10",
-                "guides": "1",
-                "tooltips": "1",
-                "connect": "1",
-                "arrows": "1",
-                "fold": "1",
-                "page": "1",
-                "pageScale": "1",
-                "pageWidth": str(w),
-                "pageHeight": str(h),
-                "math": "1",
-                "shadow": "0",
-            },
-        )
+        gm_attrs = {
+            "dx": str(w),
+            "dy": str(h),
+            "grid": "1",
+            "gridSize": "10",
+            "guides": "1",
+            "tooltips": "1",
+            "connect": "1",
+            "arrows": "1",
+            "fold": "1",
+            "page": "1",
+            "pageScale": "1",
+            "pageWidth": str(w),
+            "pageHeight": str(h),
+            "math": "1",
+            "shadow": "0",
+        }
+        if background:
+            gm_attrs["background"] = background
+        self.model = ET.SubElement(self.diagram, "mxGraphModel", gm_attrs)
         self.root = ET.SubElement(self.model, "root")
         ET.SubElement(self.root, "mxCell", {"id": "0"})
         ET.SubElement(self.root, "mxCell", {"id": "1", "parent": "0"})
@@ -169,6 +181,8 @@ class DrawioBuilder:
         dashed: bool = False,
         font_size: Optional[float] = None,
         font_color: Optional[str] = None,
+        gradient_color: Optional[str] = None,
+        gradient_direction: str = "south",
         parent: str = "1",
     ) -> ET.Element:
         if shape not in _SHAPE_STYLES:
@@ -179,9 +193,14 @@ class DrawioBuilder:
         dash_str = "dashed=1;" if dashed else ""
         fs_str = f"fontSize={font_size};" if font_size is not None else ""
         fc_str = f"fontColor={font_color};" if font_color is not None else ""
+        grad_str = (
+            f"gradientColor={gradient_color};gradientDirection={gradient_direction};"
+            if gradient_color
+            else ""
+        )
         style = (
             f"{_SHAPE_STYLES[shape]}"
-            f"fillColor={fill_color};strokeColor={stroke_color};strokeWidth={stroke_width};"
+            f"fillColor={fill_color};{grad_str}strokeColor={stroke_color};strokeWidth={stroke_width};"
             f"align={align};verticalAlign=middle;spacingLeft=10;spacingRight=10;"
             f"{fs_str}{fc_str}{dash_str}"
         )
@@ -217,18 +236,22 @@ class DrawioBuilder:
         dashed: bool = False,
         bidirectional: bool = False,
         curved: bool = False,
+        rounded: bool = False,
+        jump_style: Optional[str] = None,
         end_arrow: str = "classic",
         parent: str = "1",
     ) -> ET.Element:
         dash_str = "dashed=1;" if dashed else ""
         start_arrow = "startArrow=classic;" if bidirectional else "startArrow=none;"
-        edge_style = "curved=1;" if curved else "edgeStyle=orthogonalEdgeStyle;rounded=0;"
+        rounded_flag = "1" if rounded else "0"
+        edge_style = "curved=1;" if curved else f"edgeStyle=orthogonalEdgeStyle;rounded={rounded_flag};"
+        jump_str = f"jumpStyle={jump_style};" if jump_style else ""
         style = (
             f"{edge_style}orthogonalLoop=1;jettySize=auto;html=1;"
             f"exitX={exit_xy[0]};exitY={exit_xy[1]};exitDx=0;exitDy=0;"
             f"entryX={entry_xy[0]};entryY={entry_xy[1]};entryDx=0;entryDy=0;"
             f"strokeColor={stroke_color};strokeWidth={stroke_width};"
-            f"{dash_str}{start_arrow}endArrow={end_arrow};"
+            f"{dash_str}{jump_str}{start_arrow}endArrow={end_arrow};"
         )
         cell = ET.SubElement(
             self.root,
