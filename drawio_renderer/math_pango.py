@@ -320,17 +320,17 @@ def sanitize_html_text(text: str, code_font: Optional[str] = None) -> str:
     if not text:
         return ""
 
-    # Unescape HTML entities first so we can re-escape uniformly for Pango
-    decoded = html.unescape(text)
+    # Match HTML tags on raw text first so entity-escaped literal tags like
+    # `&lt;code&gt;` stay visible text instead of being interpreted as markup.
     out: List[str] = []
     stack: List[Tuple[str, str]] = []  # (orig_tag_name, emitted_pango_tag)
     last = 0
-    for m in _KNOWN_TAG_RE.finditer(decoded):
+    for m in _KNOWN_TAG_RE.finditer(text):
         if m.start() > last:
-            out.append(html.escape(decoded[last : m.start()], quote=False))
+            out.append(html.escape(html.unescape(text[last : m.start()]), quote=False))
         closing = bool(m.group(1))
         name = m.group(2).lower()
-        attrs_raw = m.group(3) or ""
+        attrs_raw = html.unescape(m.group(3) or "")
 
         if name == "font":
             if closing:
@@ -404,8 +404,8 @@ def sanitize_html_text(text: str, code_font: Optional[str] = None) -> str:
                     stack.append((name, mapped))
         last = m.end()
 
-    if last < len(decoded):
-        out.append(html.escape(decoded[last:], quote=False))
+    if last < len(text):
+        out.append(html.escape(html.unescape(text[last:]), quote=False))
 
     while stack:
         _, emit_t = stack.pop()

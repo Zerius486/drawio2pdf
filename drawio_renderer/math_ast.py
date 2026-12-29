@@ -1251,7 +1251,7 @@ def ast_to_typst(node: MathNode) -> str:
     if isinstance(node, Matrix):
         if node.env == "cases":
             entries = [
-                " & ".join(
+                " & quad ".join(
                     re.sub(r",\s*$", "", ast_to_typst(c)) if idx < len(row) - 1 else ast_to_typst(c)
                     for idx, c in enumerate(row)
                 )

@@ -169,8 +169,8 @@ def test_circle_operators_and_cases_trailing_comma_strip():
         parse_latex(r"\begin{cases} u_{\max}, & u > u_{\max} \\ u_{\min}, & u < u_{\min} \end{cases}")
     )
     assert "u_(max), &" not in cases_typ
-    assert "u_(max) &" in cases_typ
-    assert "u_(min) &" in cases_typ
+    assert "u_(max) & quad u > u_(max)" in cases_typ
+    assert "u_(min) & quad u < u_(min)" in cases_typ
 
 
 def test_extended_html_font_code_mark_and_strikethrough():
@@ -207,3 +207,11 @@ def test_extended_html_font_code_mark_and_strikethrough():
         sanitize_html_text(raw, code_font="JetBrains Mono"), -1, "\x00"
     )
     assert ok is True
+
+    # Entity-escaped literal tag names must remain visible text instead of parsing as markup
+    lit = sanitize_html_text("支持 &lt;code&gt;、&lt;mark&gt; 与 <s>&lt;s&gt; 标签</s>", code_font="JetBrains Mono")
+    assert "&lt;code&gt;" in lit
+    assert "&lt;mark&gt;" in lit
+    assert "<s>&lt;s&gt; 标签</s>" in lit
+    assert "<tt>" not in lit
+    assert "background='#FEF08A'" not in lit
