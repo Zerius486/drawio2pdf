@@ -100,12 +100,14 @@ class DrawioBuilder:
         y: int,
         w: int,
         h: int = 58,
+        font_family: Optional[str] = None,
         parent: str = "1",
     ) -> ET.Element:
         val = f"<b>{title}</b><br>{subtitle}" if subtitle else f"<b>{title}</b>"
+        ff_str = f"fontFamily={font_family};" if font_family else ""
         style = (
             "text;html=1;strokeColor=none;fillColor=none;"
-            "align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;"
+            f"align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;{ff_str}"
         )
         cell = ET.SubElement(
             self.root,
@@ -138,14 +140,16 @@ class DrawioBuilder:
         stroke_color: str = "#94A3B8",
         start_size: int = 32,
         horizontal: bool = True,
+        font_family: Optional[str] = None,
         parent: str = "1",
     ) -> ET.Element:
         horiz = "1" if horizontal else "0"
+        ff_str = f"fontFamily={font_family};" if font_family else ""
         style = (
             f"swimlane;whiteSpace=wrap;html=1;horizontal={horiz};startSize={start_size};"
             f"rounded=1;arcSize=6;fillColor={fill_color};swimlaneFillColor={fill_color};"
             f"swimlaneHeadColor={head_color};strokeColor={stroke_color};"
-            f"strokeWidth=1.5;fontColor=#FFFFFF;fontStyle=1;"
+            f"strokeWidth=1.5;fontColor=#FFFFFF;fontStyle=1;{ff_str}"
         )
         cell = ET.SubElement(
             self.root,
@@ -181,6 +185,8 @@ class DrawioBuilder:
         dashed: bool = False,
         font_size: Optional[float] = None,
         font_color: Optional[str] = None,
+        font_family: Optional[str] = None,
+        font_style: Optional[int] = None,
         gradient_color: Optional[str] = None,
         gradient_direction: str = "south",
         parent: str = "1",
@@ -193,6 +199,8 @@ class DrawioBuilder:
         dash_str = "dashed=1;" if dashed else ""
         fs_str = f"fontSize={font_size};" if font_size is not None else ""
         fc_str = f"fontColor={font_color};" if font_color is not None else ""
+        ff_str = f"fontFamily={font_family};" if font_family else ""
+        fst_str = f"fontStyle={font_style};" if font_style is not None else ""
         grad_str = (
             f"gradientColor={gradient_color};gradientDirection={gradient_direction};"
             if gradient_color
@@ -202,7 +210,7 @@ class DrawioBuilder:
             f"{_SHAPE_STYLES[shape]}"
             f"fillColor={fill_color};{grad_str}strokeColor={stroke_color};strokeWidth={stroke_width};"
             f"align={align};verticalAlign=middle;spacingLeft=10;spacingRight=10;"
-            f"{fs_str}{fc_str}{dash_str}"
+            f"{fs_str}{fc_str}{ff_str}{fst_str}{dash_str}"
         )
         cell = ET.SubElement(
             self.root,
@@ -239,6 +247,7 @@ class DrawioBuilder:
         rounded: bool = False,
         jump_style: Optional[str] = None,
         end_arrow: str = "classic",
+        font_family: Optional[str] = None,
         parent: str = "1",
     ) -> ET.Element:
         dash_str = "dashed=1;" if dashed else ""
@@ -246,12 +255,13 @@ class DrawioBuilder:
         rounded_flag = "1" if rounded else "0"
         edge_style = "curved=1;" if curved else f"edgeStyle=orthogonalEdgeStyle;rounded={rounded_flag};"
         jump_str = f"jumpStyle={jump_style};" if jump_style else ""
+        ff_str = f"fontFamily={font_family};" if font_family else ""
         style = (
             f"{edge_style}orthogonalLoop=1;jettySize=auto;html=1;"
             f"exitX={exit_xy[0]};exitY={exit_xy[1]};exitDx=0;exitDy=0;"
             f"entryX={entry_xy[0]};entryY={entry_xy[1]};entryDx=0;entryDy=0;"
             f"strokeColor={stroke_color};strokeWidth={stroke_width};"
-            f"{dash_str}{jump_str}{start_arrow}endArrow={end_arrow};"
+            f"{dash_str}{jump_str}{ff_str}{start_arrow}endArrow={end_arrow};"
         )
         cell = ET.SubElement(
             self.root,

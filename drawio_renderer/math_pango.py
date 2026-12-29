@@ -152,7 +152,7 @@ _ATTR_RE = r'(?:\s+[A-Za-z_:][-A-Za-z0-9_:.]*(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\
 
 _KNOWN_TAG_RE = re.compile(
     r"<(/?)"
-    r"(b|i|u|s|tt|sup|sub|span|strong|em|ins|del|strike|code|"
+    r"(b|i|u|s|tt|sup|sub|span|strong|em|ins|del|strike|code|mark|"
     r"font|div|p|center|small|big|a|h[1-6]|ul|ol|li|table|tr|td|th)"
     r"(" + _ATTR_RE + r")\s*/?>",
     re.IGNORECASE,
@@ -160,8 +160,29 @@ _KNOWN_TAG_RE = re.compile(
 
 _KEEP_TAGS = frozenset({"b", "i", "u", "s", "tt", "sup", "sub", "span"})
 _SAFE_SPAN_ATTRS = frozenset(
-    {"foreground", "fgcolor", "background", "bgcolor", "weight", "style", "underline", "font_family", "size"}
+    {
+        "foreground",
+        "fgcolor",
+        "background",
+        "bgcolor",
+        "weight",
+        "style",
+        "underline",
+        "strikethrough",
+        "font_family",
+        "size",
+        "letter_spacing",
+    }
 )
+_HTML_FONT_SIZE_MAP = {
+    "1": "xx-small",
+    "2": "x-small",
+    "3": "small",
+    "4": "medium",
+    "5": "large",
+    "6": "x-large",
+    "7": "xx-large",
+}
 _ATTR_KV_RE = re.compile(
     r'([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>`]+))'
 )
@@ -187,6 +208,33 @@ def _parse_attr_dict(attrs_raw: str) -> Dict[str, str]:
     return out
 
 
+def _parse_pango_font_size(raw: str) -> Optional[str]:
+    s = raw.strip().lower()
+    if not s:
+        return None
+    if s in _HTML_FONT_SIZE_MAP:
+        return _HTML_FONT_SIZE_MAP[s]
+    if s in ("xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large"):
+        return s
+    if re.fullmatch(r"\d+(?:\.\d+)?%", s):
+        return s
+    # In Draw.io canvas coordinates 1 px maps 1:1 to 1 PDF pt.
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(px|pt)", s)
+    if m:
+        val = float(m.group(1))
+        if val > 0:
+            return str(int(round(val * 1024.0)))
+    return None
+
+
+def _parse_pango_letter_spacing(raw: str) -> Optional[str]:
+    s = raw.strip().lower()
+    m = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*(px|pt)", s)
+    if m:
+        return str(int(round(float(m.group(1)) * 1024.0)))
+    return None
+
+
 def _span_attrs_from_style(css: str) -> Dict[str, str]:
     out: Dict[str, str] = {}
     for decl in css.split(";"):
@@ -203,6 +251,20 @@ def _span_attrs_from_style(css: str) -> Dict[str, str]:
             hx = _color_to_hex(v)
             if hx:
                 out["background"] = hx
+        elif k == "font-family":
+            cleaned = ", ".join(
+                part.strip().strip("'\"") for part in v.split(",") if part.strip().strip("'\"")
+            )
+            if cleaned:
+                out["font_family"] = cleaned
+        elif k == "font-size":
+            sz = _parse_pango_font_size(v)
+            if sz:
+                out["size"] = sz
+        elif k == "letter-spacing":
+            ls = _parse_pango_letter_spacing(v)
+            if ls:
+                out["letter_spacing"] = ls
         elif k == "font-weight":
             low = v.lower()
             if low in ("bold", "bolder", "600", "700", "800", "900"):
@@ -219,8 +281,11 @@ def _span_attrs_from_style(css: str) -> Dict[str, str]:
             low = v.lower()
             if "underline" in low:
                 out["underline"] = "single"
-            elif "none" in low:
+            if "line-through" in low:
+                out["strikethrough"] = "true"
+            if low == "none":
                 out["underline"] = "none"
+                out["strikethrough"] = "false"
     return out
 
 
@@ -231,10 +296,23 @@ def _format_span_open(attrs: Dict[str, str]) -> str:
     return f"<span {' '.join(parts)}>"
 
 
-def sanitize_html_text(text: str) -> str:
+def _pop_tag_stack(
+    stack: List[Tuple[str, str]], target_name: str, out: List[str]
+) -> None:
+    for idx in range(len(stack) - 1, -1, -1):
+        if stack[idx][0] == target_name:
+            while len(stack) > idx:
+                _, emit_t = stack.pop()
+                out.append(f"</{emit_t}>")
+            break
+
+
+def sanitize_html_text(text: str, code_font: Optional[str] = None) -> str:
     """
     Convert simple HTML text into valid, balanced Pango Markup.
-    - Preserves <font color="..."> and CSS <span style="color:...;font-weight:...">.
+    - Preserves <font face/size/color>, <mark>, <code>/<tt>, <s>/<del>/<strike>,
+      and CSS <span style="font-family:...;font-size:...;color:...;background-color:...;
+      font-weight:...;font-style:...;text-decoration:...;letter-spacing:...">.
     - Uses a tag stack so unbalanced closing tags never break Pango.parse_markup.
     - Matches only recognized HTML tags with strict attribute syntax so literal
       comparisons like `a < b > c` are safely escaped instead of deleted.
@@ -256,12 +334,7 @@ def sanitize_html_text(text: str) -> str:
 
         if name == "font":
             if closing:
-                for idx in range(len(stack) - 1, -1, -1):
-                    if stack[idx][0] == "font":
-                        while len(stack) > idx:
-                            _, emit_t = stack.pop()
-                            out.append(f"</{emit_t}>")
-                        break
+                _pop_tag_stack(stack, "font", out)
             else:
                 ad = _parse_attr_dict(attrs_raw)
                 span_attrs: Dict[str, str] = {}
@@ -269,19 +342,45 @@ def sanitize_html_text(text: str) -> str:
                     hx = _color_to_hex(ad["color"])
                     if hx:
                         span_attrs["foreground"] = hx
+                if "face" in ad:
+                    face = ", ".join(
+                        p.strip().strip("'\"") for p in ad["face"].split(",") if p.strip().strip("'\"")
+                    )
+                    if face:
+                        span_attrs["font_family"] = face
+                if "size" in ad:
+                    sz = _parse_pango_font_size(ad["size"])
+                    if sz:
+                        span_attrs["size"] = sz
                 if span_attrs:
                     out.append(_format_span_open(span_attrs))
                     stack.append(("font", "span"))
+        elif name == "mark":
+            if closing:
+                _pop_tag_stack(stack, "mark", out)
+            else:
+                out.append(_format_span_open({"background": "#FEF08A", "foreground": "#0F172A"}))
+                stack.append(("mark", "span"))
+        elif name in ("code", "tt") and code_font:
+            if closing:
+                _pop_tag_stack(stack, name, out)
+            else:
+                out.append(
+                    _format_span_open(
+                        {
+                            "font_family": code_font,
+                            "background": "#F1F5F9",
+                            "foreground": "#0F172A",
+                            "size": "92%",
+                        }
+                    )
+                )
+                stack.append((name, "span"))
         else:
             mapped = _PANGO_TAG_MAP.get(name, name)
             if mapped in _KEEP_TAGS:
                 if closing:
-                    for idx in range(len(stack) - 1, -1, -1):
-                        if stack[idx][0] == name:
-                            while len(stack) > idx:
-                                _, emit_t = stack.pop()
-                                out.append(f"</{emit_t}>")
-                            break
+                    _pop_tag_stack(stack, name, out)
                 elif mapped == "span":
                     ad = _parse_attr_dict(attrs_raw)
                     pango_attrs: Dict[str, str] = {}
@@ -355,6 +454,7 @@ def latex_to_pango_markup(
     text: str,
     math_font: str = "DejaVu Serif",
     inline_dollar: bool = False,
+    code_font: Optional[str] = None,
 ) -> str:
     """Convert a line of label text (simple HTML + LaTeX math) into valid Pango Markup."""
     if not text:
@@ -366,5 +466,5 @@ def latex_to_pango_markup(
             ast = parse_latex(seg.latex)
             parts.append(ast_to_pango(ast, math_font=math_font))
         else:
-            parts.append(sanitize_html_text(seg.content))
+            parts.append(sanitize_html_text(seg.content, code_font=code_font))
     return "".join(parts)

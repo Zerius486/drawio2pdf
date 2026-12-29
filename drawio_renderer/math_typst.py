@@ -60,6 +60,15 @@ def _escape_typst_font(name: str) -> str:
     return name.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _format_typst_font_expr(math_font: str) -> str:
+    parts = [p.strip() for p in math_font.split(",") if p.strip()]
+    if not parts:
+        return '""'
+    if len(parts) == 1:
+        return f'"{_escape_typst_font(parts[0])}"'
+    return "(" + ", ".join(f'"{_escape_typst_font(p)}"' for p in parts) + ")"
+
+
 class TypstMathEngine:
     """Batch-compiled, cached Typst vector math engine for Cairo PDF output."""
 
@@ -95,7 +104,7 @@ class TypstMathEngine:
         ]
         if self.math_font:
             header_lines.append(
-                f'#show math.equation: set text(font: "{_escape_typst_font(self.math_font)}")'
+                f"#show math.equation: set text(font: {_format_typst_font_expr(self.math_font)})"
             )
         header_lines.extend(
             [
@@ -121,7 +130,7 @@ class TypstMathEngine:
             col = spec.color_hex if spec.color_hex.startswith("#") else f"#{spec.color_hex}"
             expr_clean = typst_expr.strip() or '""'
             if spec.display:
-                eq = f"$ display({expr_clean}) $"
+                eq = f"$ {expr_clean} $"
             else:
                 eq = f"${expr_clean}$"
             body_lines.append(

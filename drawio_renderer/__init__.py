@@ -17,6 +17,7 @@ from .crossing_checker import (
     check_diagram_crossings,
     check_diagram_layout,
 )
+from .fonts import FONT_PRESETS, FontPreset, get_font_preset
 from .math_pango import latex_to_pango_markup
 
 if TYPE_CHECKING:
@@ -33,8 +34,11 @@ __all__ = [
     "DrawioDiagram",
     "DiagramPage",
     "DrawioPdfRenderer",
+    "FONT_PRESETS",
+    "FontPreset",
     "LayoutIssue",
     "LayoutReport",
+    "get_font_preset",
     "latex_to_pango_markup",
     "check_diagram_crossings",
     "check_diagram_layout",

@@ -159,3 +159,47 @@ def test_cli_svg_and_new_render_options(tmp_path: Path):
     assert dst_svg.exists() and dst_svg.stat().st_size > 200
     assert "Vector SVG generated" in res.stdout
     assert "<image" not in dst_svg.read_text(encoding="utf-8").lower()
+
+
+def test_cli_fonts_subcommand_zero_gui():
+    code = (
+        "import sys; sys.modules['cairo']=None; sys.modules['gi']=None; "
+        "sys.modules['typst']=None; "
+        "from drawio_renderer.cli import main; "
+        "main(['fonts'])"
+    )
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    for preset in ("modern", "academic", "ieee", "serif", "handwriting", "mono"):
+        assert f"- {preset}:" in res.stdout
+    assert "Detected recommended fonts:" in res.stdout
+
+
+def test_cli_convert_with_font_preset_options(tmp_path: Path):
+    b = DrawioBuilder("FontOpts", width=420, height=220)
+    b.add_node("a", ["<b>预设测试</b>", "<code>pipx</code> 与 <mark>高亮</mark>"], 40, 50, 220, 90)
+    src = tmp_path / "fopts.drawio"
+    dst = tmp_path / "fopts.pdf"
+    b.save(str(src))
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "drawio_renderer",
+            "convert",
+            str(src),
+            "-o",
+            str(dst),
+            "--font-preset",
+            "academic",
+            "--code-font",
+            "DejaVu Sans Mono",
+            "--line-spacing",
+            "1.2",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert dst.exists() and dst.stat().st_size > 500
+    assert "Vector PDF generated" in res.stdout

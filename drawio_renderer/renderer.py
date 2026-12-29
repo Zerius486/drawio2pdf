@@ -41,6 +41,12 @@ from .core import (  # noqa: E402
     Point,
     parse_color_rgba,
 )
+from .fonts import (  # noqa: E402
+    get_font_preset,
+    list_installed_fonts,
+    resolve_available_font_chain,
+    resolve_typst_math_font,
+)
 from .math_pango import (  # noqa: E402
     MathSegment,
     is_pure_display_math,
@@ -453,12 +459,29 @@ class _PreparedLayout:
     typst_shapes: List[Tuple[int, CompiledMath]]
 
 
+def _build_font_description(
+    family: str,
+    weight: str,
+    italic: bool,
+    font_size_pt: float,
+) -> Any:
+    desc = Pango.FontDescription()
+    desc.set_family(family)
+    desc.set_weight(Pango.Weight.BOLD if weight.lower() == "bold" else Pango.Weight.NORMAL)
+    desc.set_style(Pango.Style.ITALIC if italic else Pango.Style.NORMAL)
+    desc.set_size(max(1, int(round(font_size_pt * Pango.SCALE))))
+    return desc
+
+
 class DrawioPdfRenderer:
     """High-fidelity vector PDF renderer for Draw.io diagrams."""
 
     def __init__(
         self,
-        font_family: str = "Noto Sans CJK SC",
+        font_family: Optional[str] = None,
+        font_preset: str = "modern",
+        heading_font: Optional[str] = None,
+        code_font: Optional[str] = None,
         math_font: Optional[str] = None,
         math_backend: str = "auto",
         strict: bool = False,
@@ -466,7 +489,8 @@ class DrawioPdfRenderer:
         margin: float = 16.0,
         inline_dollar: bool = False,
         background: str = "auto",
-        math_scale: float = 1.12,
+        math_scale: Optional[float] = None,
+        line_spacing: float = 1.0,
         jump_style: Optional[str] = None,
     ):
         if math_backend not in ("auto", "typst", "pango"):
@@ -477,22 +501,45 @@ class DrawioPdfRenderer:
             raise ValueError(
                 f"Invalid jump_style {jump_style!r}; expected None, 'none', 'arc', or 'gap'"
             )
-        self.font_family = font_family
-        self.math_font = math_font
-        self.pango_math_font = math_font or "DejaVu Serif"
+        preset = get_font_preset(font_preset)
+        installed = list_installed_fonts()
+
+        self.font_preset = preset.name
+        body_raw = font_family if font_family else preset.body_font
+        heading_raw = (
+            heading_font
+            if heading_font
+            else (font_family if font_family else preset.heading_font)
+        )
+        code_raw = code_font if code_font else preset.code_font
+
+        self.font_family = resolve_available_font_chain(body_raw, installed=installed)
+        self.heading_font = resolve_available_font_chain(heading_raw, installed=installed)
+        self.code_font = resolve_available_font_chain(code_raw, installed=installed)
+        self.math_font = (
+            math_font
+            if math_font is not None
+            else resolve_typst_math_font(preset.math_font_typst, installed=installed)
+        )
+        self.pango_math_font = (
+            math_font
+            if math_font is not None
+            else resolve_available_font_chain(preset.math_font_pango, installed=installed)
+        )
         self.strict = strict
         self.crop = crop
         self.margin = float(margin)
         self.inline_dollar = inline_dollar
         self.background = background
-        self.math_scale = float(math_scale)
+        self.math_scale = float(math_scale if math_scale is not None else preset.math_scale)
+        self.line_spacing = max(0.5, min(3.0, float(line_spacing)))
         self.jump_style = jump_style
 
-        self._check_primary_font(font_family)
+        self._check_primary_font(self.font_family)
 
         if math_backend == "typst":
             self._typst_engine: Optional[TypstMathEngine] = TypstMathEngine(
-                math_font=math_font, strict=strict, optical_scale=self.math_scale
+                math_font=self.math_font, strict=strict, optical_scale=self.math_scale
             )
             if not self._typst_engine.available:
                 msg = (
@@ -506,7 +553,7 @@ class DrawioPdfRenderer:
         elif math_backend == "auto":
             if TypstMathEngine.is_available():
                 self._typst_engine = TypstMathEngine(
-                    math_font=math_font, strict=strict, optical_scale=self.math_scale
+                    math_font=self.math_font, strict=strict, optical_scale=self.math_scale
                 )
                 self.active_math_backend = "typst"
             else:
@@ -520,7 +567,8 @@ class DrawioPdfRenderer:
         try:
             fmap = PangoCairo.font_map_get_default()
             names = {fam.get_name().lower() for fam in fmap.list_families()}
-            if font_family.lower() not in names:
+            candidates = [f.strip() for f in font_family.split(",") if f.strip()]
+            if candidates and not any(c.lower() in names for c in candidates):
                 print(
                     f"Warning: Primary font '{font_family}' was not found in fontconfig; "
                     f"Pango will use a fallback font.",
@@ -528,6 +576,20 @@ class DrawioPdfRenderer:
                 )
         except Exception:
             pass
+
+    def _resolve_element_font(
+        self, style: Dict[str, str], is_heading: bool = False
+    ) -> str:
+        fallback = self.heading_font if is_heading else self.font_family
+        raw = style.get("fontFamily", "").strip()
+        if not raw:
+            return fallback
+        cleaned = ", ".join(
+            p.strip().strip("'\"") for p in raw.split(",") if p.strip().strip("'\"")
+        )
+        if not cleaned:
+            return fallback
+        return f"{cleaned}, {fallback}"
 
     # ------------------------------------------------------------------
     # Public API
@@ -775,14 +837,18 @@ class DrawioPdfRenderer:
         color_hex: str,
         italic: bool = False,
         underline: bool = False,
+        strikethrough: bool = False,
+        font_family: Optional[str] = None,
         align: Pango.Alignment = Pango.Alignment.LEFT,
         width_pt: Optional[float] = None,
         hanging_indent_pt: float = 0.0,
     ) -> _PreparedLayout:
         layout = PangoCairo.create_layout(cr)
-        style_tok = "Italic " if italic else ""
-        desc_str = f"{self.font_family} {weight} {style_tok}{font_size_pt:.2f}".strip()
-        layout.set_font_description(Pango.FontDescription(desc_str))
+        layout.set_font_description(
+            _build_font_description(
+                font_family or self.font_family, weight, italic, font_size_pt
+            )
+        )
         layout.set_alignment(align)
         if width_pt is not None:
             layout.set_width(int(max(10.0, width_pt) * Pango.SCALE))
@@ -802,6 +868,7 @@ class DrawioPdfRenderer:
                         line,
                         math_font=self.pango_math_font,
                         inline_dollar=self.inline_dollar,
+                        code_font=self.code_font,
                     )
                 )
             else:
@@ -823,14 +890,19 @@ class DrawioPdfRenderer:
                                     f"\\({seg.latex}\\)",
                                     math_font=self.pango_math_font,
                                     inline_dollar=False,
+                                    code_font=self.code_font,
                                 )
                             )
                     else:
-                        markup_parts.append(sanitize_html_text(seg.content))
+                        markup_parts.append(
+                            sanitize_html_text(seg.content, code_font=self.code_font)
+                        )
 
         inner_markup = "".join(markup_parts)
         if underline:
             inner_markup = f"<u>{inner_markup}</u>"
+        if strikethrough:
+            inner_markup = f"<s>{inner_markup}</s>"
         full_markup = f"<span foreground='{html.escape(color_hex, quote=True)}'>{inner_markup}</span>"
 
         typst_shapes: List[Tuple[int, CompiledMath]] = []
@@ -964,8 +1036,17 @@ class DrawioPdfRenderer:
             fsize = _parse_float(style.get("fontSize"), 11.0)
             font_col = parse_color_rgba(style.get("fontColor"), default=(1.0, 1.0, 1.0, 1.0))
             col_hex = _rgba_to_hex(font_col or (1.0, 1.0, 1.0, 1.0))
+            fstyle = int(_parse_float(style.get("fontStyle"), 1.0))
             prep = self._prepare_line_layout(
-                cr, lines, font_size_pt=fsize, weight="Bold", color_hex=col_hex
+                cr,
+                lines,
+                font_size_pt=fsize,
+                weight="Bold",
+                color_hex=col_hex,
+                italic=bool(fstyle & 2),
+                underline=bool(fstyle & 4),
+                strikethrough=bool(fstyle & 8),
+                font_family=self._resolve_element_font(style, is_heading=True),
             )
 
             if is_vertical:
@@ -1306,12 +1387,14 @@ class DrawioPdfRenderer:
                     color_hex=col_hex,
                     italic=bool(fstyle & 2),
                     underline=bool(fstyle & 4),
+                    strikethrough=bool(fstyle & 8),
+                    font_family=self._resolve_element_font(style, is_heading=(idx == 0)),
                     align=align,
                     width_pt=w,
                 )
             )
 
-        gap = 4.0
+        gap = 4.0 * self.line_spacing
         total_h = sum(p.height for p in preps) + gap * max(0, len(preps) - 1)
         valign = style.get("verticalAlign", "middle").lower()
         if valign == "top":
@@ -1326,12 +1409,18 @@ class DrawioPdfRenderer:
             curr_y += p.height + gap
 
     def _measure_bullet_indent(
-        self, cr: Any, plain_prefix: str, font_size_pt: float, weight: str, italic: bool
+        self,
+        cr: Any,
+        plain_prefix: str,
+        font_size_pt: float,
+        weight: str,
+        italic: bool,
+        font_family: str,
     ) -> float:
         layout = PangoCairo.create_layout(cr)
-        style_tok = "Italic " if italic else ""
-        desc_str = f"{self.font_family} {weight} {style_tok}{font_size_pt:.2f}".strip()
-        layout.set_font_description(Pango.FontDescription(desc_str))
+        layout.set_font_description(
+            _build_font_description(font_family, weight, italic, font_size_pt)
+        )
         layout.set_text(plain_prefix, -1)
         _, lr = layout.get_pixel_extents()
         return float(lr.width)
@@ -1356,6 +1445,7 @@ class DrawioPdfRenderer:
         fstyle = int(_parse_float(style.get("fontStyle"), 0.0))
         italic = bool(fstyle & 2)
         underline = bool(fstyle & 4)
+        strikethrough = bool(fstyle & 8)
         bullet_re = re.compile(r"^(\s*(?:[•▪▸◦‣\-–*]\s+|\d+[.)、]\s+))")
 
         preps: List[_PreparedLayout] = []
@@ -1370,13 +1460,18 @@ class DrawioPdfRenderer:
             fs *= font_scale
             weight = "Bold" if whole_bold else "Regular"
             line_align = Pango.Alignment.CENTER if pure_display else base_align
+            line_font = self._resolve_element_font(
+                style, is_heading=(idx == 0 and whole_bold)
+            )
 
             hang_pt = 0.0
             if line_align == Pango.Alignment.LEFT and not pure_display:
                 plain_start = re.sub(r"<[^>]+>", "", rl)
                 bm = bullet_re.match(plain_start)
                 if bm:
-                    hang_pt = self._measure_bullet_indent(cr, bm.group(1), fs, weight, italic)
+                    hang_pt = self._measure_bullet_indent(
+                        cr, bm.group(1), fs, weight, italic, line_font
+                    )
                     hang_pt = min(hang_pt, avail_w * 0.28)
 
             prep = self._prepare_line_layout(
@@ -1387,6 +1482,8 @@ class DrawioPdfRenderer:
                 color_hex=col_hex,
                 italic=italic,
                 underline=underline,
+                strikethrough=strikethrough,
+                font_family=line_font,
                 align=line_align,
                 width_pt=avail_w,
                 hanging_indent_pt=hang_pt,
@@ -1426,7 +1523,7 @@ class DrawioPdfRenderer:
             pad_r = max(pad_r, skew + 4.0)
         avail_w = max(24.0, w - pad_l - pad_r)
         avail_h = max(16.0, h - pad_t - pad_b)
-        line_gap = 3.5
+        line_gap = 3.5 * self.line_spacing
 
         preps, heights, extra_pads = self._build_node_line_specs(
             cr, raw_lines, shape, style, avail_w, font_scale=1.0
@@ -1441,7 +1538,7 @@ class DrawioPdfRenderer:
         if total_text_h > avail_h + 2.0:
             if len(heights) > 1:
                 excess = total_text_h - avail_h
-                line_gap = max(1.5, line_gap - excess / (len(heights) - 1))
+                line_gap = max(1.5 * min(1.0, self.line_spacing), line_gap - excess / (len(heights) - 1))
                 total_text_h = (
                     sum(heights)
                     + sum(2.0 * ep for ep in extra_pads)
@@ -1513,12 +1610,17 @@ class DrawioPdfRenderer:
         fs = _parse_float(style.get("fontSize"), 8.6)
         fc = parse_color_rgba(style.get("fontColor"), default=(0.118, 0.161, 0.231, 1.0))
         col_hex = _rgba_to_hex(fc or (0.118, 0.161, 0.231, 1.0))
+        fstyle = int(_parse_float(style.get("fontStyle"), 1.0))
         prep = self._prepare_line_layout(
             cr,
             lines,
             font_size_pt=fs,
             weight="Bold",
             color_hex=col_hex,
+            italic=bool(fstyle & 2),
+            underline=bool(fstyle & 4),
+            strikethrough=bool(fstyle & 8),
+            font_family=self._resolve_element_font(style, is_heading=False),
             align=Pango.Alignment.CENTER,
         )
 

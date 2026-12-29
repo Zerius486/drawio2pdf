@@ -134,6 +134,7 @@ def test_get_node_shape_mapping():
     assert get_node_shape(parse_style("text;fillColor=none;")) == "text"
     assert get_node_shape(parse_style("rhombus;")) == "rhombus"
     assert get_node_shape(parse_style("ellipse;")) == "ellipse"
+    assert get_node_shape(parse_style("ellipse;shape=cloud;whiteSpace=wrap;html=1;")) == "cloud"
     assert get_node_shape(parse_style("shape=cylinder3;")) == "cylinder"
     assert get_node_shape(parse_style("shape=parallelogram;")) == "parallelogram"
     assert get_node_shape(parse_style("rounded=1;")) == "rounded"

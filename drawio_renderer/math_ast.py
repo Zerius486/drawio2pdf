@@ -213,6 +213,11 @@ _SYM_PANGO: Dict[str, str] = {
     r"\oint": "∮\u2009",
     r"\cdot": "·",
     r"\times": "×",
+    r"\odot": "⊙",
+    r"\otimes": "⊗",
+    r"\oplus": "⊕",
+    r"\ominus": "⊖",
+    r"\oslash": "⊘",
     r"\div": "÷",
     r"\pm": "±",
     r"\mp": "∓",
@@ -297,6 +302,11 @@ _SYM_TYPST: Dict[str, str] = {
     r"\oint": "integral.cont",
     r"\cdot": "dot.op",
     r"\times": "times",
+    r"\odot": "dot.o",
+    r"\otimes": "times.o",
+    r"\oplus": "plus.o",
+    r"\ominus": "minus.o",
+    r"\oslash": "slash.o",
     r"\div": "div",
     r"\pm": "plus.minus",
     r"\mp": "minus.plus",
@@ -1241,7 +1251,10 @@ def ast_to_typst(node: MathNode) -> str:
     if isinstance(node, Matrix):
         if node.env == "cases":
             entries = [
-                " & ".join(ast_to_typst(c) for c in row)
+                " & ".join(
+                    re.sub(r",\s*$", "", ast_to_typst(c)) if idx < len(row) - 1 else ast_to_typst(c)
+                    for idx, c in enumerate(row)
+                )
                 for row in node.rows
             ]
             return "cases(" + ", ".join(entries) + ")"

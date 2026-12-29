@@ -10,6 +10,7 @@ import pytest
 
 from drawio_renderer.builder import DrawioBuilder
 from drawio_renderer.crossing_checker import check_diagram_layout
+from drawio_renderer.fonts import FONT_PRESETS
 from drawio_renderer.math_typst import TypstMathEngine
 from drawio_renderer.renderer import DrawioPdfRenderer
 
@@ -172,3 +173,39 @@ def test_render_v21_visual_features_pdf_and_svg(tmp_path: Path):
     svg_text = svg_out.read_text(encoding="utf-8")
     assert "<image" not in svg_text.lower()
     ET.fromstring(svg_text)  # must be well-formed XML
+
+
+@pytest.mark.parametrize("preset_name", sorted(FONT_PRESETS.keys()))
+def test_render_all_font_presets_and_node_overrides(tmp_path: Path, preset_name: str):
+    b = DrawioBuilder(f"Preset_{preset_name}", width=760, height=340)
+    b.add_title("t", f"字体预设 {preset_name}", "多通道标题、正文、等宽代码与删除线测试", 20, 12, 720, 52)
+    b.add_node(
+        "n1",
+        [
+            f"<b>预设：{preset_name}</b>",
+            '行内代码 <code>drawio2pdf --font-preset</code> 与 <mark>高亮词</mark>',
+            '<s>已弃用参数</s> <font face="DejaVu Sans Mono" size="2" color="#2563EB">face/size</font>',
+            r"\(\hat{\bm{x}}_k = A \odot B\)",
+        ],
+        30, 90, 340, 170,
+    )
+    b.add_node(
+        "n2",
+        ["节点级 fontFamily 与删除线", "fontStyle=8 覆盖测试"],
+        400, 90, 320, 170,
+        font_family="DejaVu Sans Mono",
+        font_style=8,
+        fill_color="#FEF2F2",
+        stroke_color="#DC2626",
+    )
+    src = tmp_path / f"{preset_name}.drawio"
+    dst = tmp_path / f"{preset_name}.pdf"
+    b.save(str(src))
+
+    renderer = DrawioPdfRenderer(font_preset=preset_name, line_spacing=1.15, math_backend="auto")
+    assert renderer.render(str(src), str(dst)) is True
+    assert dst.exists() and dst.stat().st_size > 1000
+    assert _pdf_has_raster_images(dst) is False
+    txt = _pdf_text(dst)
+    assert f"字体预设 {preset_name}" in txt
+    assert "高亮词" in txt

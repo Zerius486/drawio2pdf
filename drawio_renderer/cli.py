@@ -7,6 +7,7 @@ Subcommands:
   drawio2pdf convert <input.drawio> [-o output.pdf] [options]
   drawio2pdf check <input.drawio> [--format text|json] [--debug-pdf out.pdf]
   drawio2pdf batch <directory> [-r] [-o out_dir] [--check] [-j N] [options]
+  drawio2pdf fonts
 """
 
 from __future__ import annotations
@@ -20,6 +21,13 @@ from typing import List, Optional, Tuple
 
 from . import __version__
 from .crossing_checker import LayoutReport, check_diagram_layout
+from .fonts import (
+    FONT_PRESETS,
+    find_recommended_fonts,
+    list_installed_fonts,
+    resolve_available_font_chain,
+    resolve_typst_math_font,
+)
 
 
 def _parse_pages_spec(spec: Optional[str]) -> Optional[List[int]]:
@@ -60,6 +68,9 @@ def _make_renderer(args: argparse.Namespace):
 
     return DrawioPdfRenderer(
         font_family=args.font,
+        font_preset=args.font_preset,
+        heading_font=args.heading_font,
+        code_font=args.code_font,
         math_font=args.math_font,
         math_backend=args.math_backend,
         strict=args.strict,
@@ -68,20 +79,37 @@ def _make_renderer(args: argparse.Namespace):
         inline_dollar=args.inline_dollar,
         background=_resolve_bg_arg(args),
         math_scale=args.math_scale,
+        line_spacing=args.line_spacing,
         jump_style=args.jump_style,
     )
 
 
 def _add_render_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
+        "--font-preset",
+        choices=tuple(FONT_PRESETS.keys()),
+        default="modern",
+        help="Built-in typography preset (default: modern). Run `drawio2pdf fonts` to inspect.",
+    )
+    parser.add_argument(
         "--font",
-        default="Noto Sans CJK SC",
-        help="Primary font family (default: Noto Sans CJK SC).",
+        default=None,
+        help="Override body (and heading unless --heading-font is set) font family or fallback list.",
+    )
+    parser.add_argument(
+        "--heading-font",
+        default=None,
+        help="Override heading font family (titles, swimlane headers, bold first line).",
+    )
+    parser.add_argument(
+        "--code-font",
+        default=None,
+        help="Override monospace font family for <code> / <tt> spans.",
     )
     parser.add_argument(
         "--math-font",
         default=None,
-        help="Math font override (Pango default: DejaVu Serif; Typst default: built-in New Computer Modern Math).",
+        help="Math font override (supports comma-separated Typst fallback list).",
     )
     parser.add_argument(
         "--math-backend",
@@ -123,8 +151,14 @@ def _add_render_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--math-scale",
         type=float,
-        default=1.12,
-        help="Optical scale factor for Typst math relative to CJK body font (default: 1.12).",
+        default=None,
+        help="Optical scale factor for Typst math (default: per preset, typically 1.05-1.12).",
+    )
+    parser.add_argument(
+        "--line-spacing",
+        type=float,
+        default=1.0,
+        help="Line gap multiplier for multi-line text nodes and titles (default: 1.0).",
     )
     parser.add_argument(
         "--jump-style",
@@ -146,12 +180,33 @@ def _print_report_text(src: str, report: LayoutReport, quiet: bool = False) -> N
 
 
 def _batch_worker(
-    task: Tuple[str, str, str, Optional[str], str, bool, bool, float, bool, str, float, Optional[str], bool]
+    task: Tuple[
+        str,
+        str,
+        Optional[str],
+        str,
+        Optional[str],
+        Optional[str],
+        Optional[str],
+        str,
+        bool,
+        bool,
+        float,
+        bool,
+        str,
+        Optional[float],
+        float,
+        Optional[str],
+        bool,
+    ]
 ) -> Tuple[str, str, bool, Optional[str], Optional[LayoutReport]]:
     (
         src,
         dst,
         font,
+        font_preset,
+        heading_font,
+        code_font,
         math_font,
         math_backend,
         strict,
@@ -160,6 +215,7 @@ def _batch_worker(
         inline_dollar,
         background,
         math_scale,
+        line_spacing,
         jump_style,
         do_check,
     ) = task
@@ -169,6 +225,9 @@ def _batch_worker(
         os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
         renderer = DrawioPdfRenderer(
             font_family=font,
+            font_preset=font_preset,
+            heading_font=heading_font,
+            code_font=code_font,
             math_font=math_font,
             math_backend=math_backend,
             strict=strict,
@@ -177,6 +236,7 @@ def _batch_worker(
             inline_dollar=inline_dollar,
             background=background,
             math_scale=math_scale,
+            line_spacing=line_spacing,
             jump_style=jump_style,
         )
         ok = renderer.render(src, dst)
@@ -184,6 +244,33 @@ def _batch_worker(
         return (src, dst, ok, None, report)
     except Exception as exc:
         return (src, dst, False, str(exc), None)
+
+
+def _print_fonts_info() -> None:
+    installed = list_installed_fonts()
+    print(f"Fontconfig families detected: {len(installed)}")
+    print("\nBuilt-in font presets (--font-preset):")
+    for preset in FONT_PRESETS.values():
+        body = resolve_available_font_chain(preset.body_font, installed=installed)
+        head = resolve_available_font_chain(preset.heading_font, installed=installed)
+        code = resolve_available_font_chain(preset.code_font, installed=installed)
+        math_t = (
+            resolve_typst_math_font(preset.math_font_typst, installed=installed)
+            or "Typst built-in (New Computer Modern Math)"
+        )
+        print(f"  - {preset.name}: {preset.description}")
+        print(f"      body:       {body}")
+        if head != body:
+            print(f"      heading:    {head}")
+        print(f"      code:       {code}")
+        print(f"      math_typst: {math_t} (scale={preset.math_scale:.2f})")
+
+    rec = find_recommended_fonts(installed=installed)
+    print("\nDetected recommended fonts:")
+    for label, key in (("CJK", "cjk"), ("Monospace", "mono"), ("Math", "math")):
+        items = rec[key]
+        summary = ", ".join(items[:16]) + (f" ... (+{len(items) - 16} more)" if len(items) > 16 else "")
+        print(f"  {label}: {summary or '(none detected)'}")
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -286,7 +373,17 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     _add_render_options(batch_p)
 
+    # Subcommand: fonts
+    subparsers.add_parser(
+        "fonts",
+        help="List built-in typography presets and detected CJK/mono/math fonts (zero-GUI).",
+    )
+
     args = parser.parse_args(argv)
+
+    if args.command == "fonts":
+        _print_fonts_info()
+        return
 
     if args.command == "convert":
         src = args.input
@@ -365,6 +462,9 @@ def main(argv: Optional[List[str]] = None) -> None:
                     f,
                     out_file,
                     args.font,
+                    args.font_preset,
+                    args.heading_font,
+                    args.code_font,
                     args.math_font,
                     args.math_backend,
                     args.strict,
@@ -373,6 +473,7 @@ def main(argv: Optional[List[str]] = None) -> None:
                     args.inline_dollar,
                     bg_arg,
                     args.math_scale,
+                    args.line_spacing,
                     args.jump_style,
                     args.check,
                 )

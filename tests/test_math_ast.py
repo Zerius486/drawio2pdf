@@ -151,3 +151,59 @@ def test_html_color_span_font_and_whole_line_bold():
     assert is_whole_line_bold("<b>A</b> and <b>B</b>") is False
     assert is_pure_display_math(r"$$x = \frac{a}{b}$$") is True
     assert is_pure_display_math(r"前缀 $$x = 1$$") is False
+
+
+def test_circle_operators_and_cases_trailing_comma_strip():
+    typ = ast_to_typst(parse_latex(r"a \odot b \otimes c \oplus d \ominus e \oslash f"))
+    assert "dot.o" in typ
+    assert "times.o" in typ
+    assert "plus.o" in typ
+    assert "minus.o" in typ
+    assert "slash.o" in typ
+
+    pango = latex_to_pango_markup(r"\(a \odot b \otimes c \oplus d \ominus e \oslash f\)")
+    for ch in ("⊙", "⊗", "⊕", "⊖", "⊘"):
+        assert ch in pango
+
+    cases_typ = ast_to_typst(
+        parse_latex(r"\begin{cases} u_{\max}, & u > u_{\max} \\ u_{\min}, & u < u_{\min} \end{cases}")
+    )
+    assert "u_(max), &" not in cases_typ
+    assert "u_(max) &" in cases_typ
+    assert "u_(min) &" in cases_typ
+
+
+def test_extended_html_font_code_mark_and_strikethrough():
+    raw = (
+        '<font face="LXGW WenKai" size="5" color="#1D4ED8">手写标题</font> '
+        '<code>drawio2pdf</code> <mark>重点</mark> '
+        '<s>旧版</s> <span style="font-family: JetBrains Mono; font-size: 12px; '
+        'letter-spacing: 0.5px; text-decoration: underline line-through;">组合样式</span>'
+    )
+    plain_code = sanitize_html_text(raw)
+    assert "font_family='LXGW WenKai'" in plain_code
+    assert "size='large'" in plain_code
+    assert "foreground='#1D4ED8'" in plain_code
+    assert "<tt>drawio2pdf</tt>" in plain_code
+    assert "background='#FEF08A'" in plain_code
+    assert "<s>旧版</s>" in plain_code
+    assert "font_family='JetBrains Mono'" in plain_code
+    assert "size='12288'" in plain_code
+    assert "letter_spacing='512'" in plain_code
+    assert "underline='single'" in plain_code
+    assert "strikethrough='true'" in plain_code
+
+    styled_code = sanitize_html_text("<code>pipx install</code>", code_font="JetBrains Mono")
+    assert "font_family='JetBrains Mono'" in styled_code
+    assert "background='#F1F5F9'" in styled_code
+    assert "<tt>" not in styled_code
+
+    import gi
+
+    gi.require_version("Pango", "1.0")
+    from gi.repository import Pango
+
+    ok, _attrs, _txt, _accel = Pango.parse_markup(
+        sanitize_html_text(raw, code_font="JetBrains Mono"), -1, "\x00"
+    )
+    assert ok is True

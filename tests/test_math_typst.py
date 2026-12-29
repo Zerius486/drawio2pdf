@@ -47,3 +47,34 @@ def test_typst_strict_vs_fallback_on_bad_expr():
     valid = MathSpec(r"x^2 + y^2 = r^2", 10.0, "#000000", False)
     lenient.compile_batch([valid])
     assert lenient.get(valid) is not None
+
+
+def test_typst_display_math_with_top_level_comma_and_cases_and_circle_ops():
+    engine = TypstMathEngine(strict=True)
+    specs = [
+        MathSpec(
+            r"\begin{bmatrix} A & B \\ C & D \end{bmatrix}, \quad \hat{\bm{x}}_k \in \mathbb{R}^n",
+            10.0,
+            "#0F172A",
+            True,
+        ),
+        MathSpec(
+            r"u_k = \begin{cases} u_{\max}, & u > u_{\max} \\ u_{\min}, & u < u_{\min} \end{cases}",
+            10.0,
+            "#0F172A",
+            True,
+        ),
+        MathSpec(r"a \odot b \otimes c \oplus d \ominus e \oslash f", 10.0, "#0F172A", False),
+    ]
+    engine.compile_batch(specs)
+    for sp in specs:
+        cm = engine.get(sp)
+        assert cm is not None and cm.width_pt > 1.0 and cm.height_pt > 1.0
+
+
+def test_typst_math_font_fallback_list():
+    engine = TypstMathEngine(math_font="Libertinus Math, DejaVu Math TeX Gyre", strict=True)
+    sp = MathSpec(r"\alpha + \beta = \gamma", 10.0, "#0F172A", False)
+    engine.compile_batch([sp])
+    cm = engine.get(sp)
+    assert cm is not None and cm.width_pt > 1.0

@@ -27,6 +27,8 @@ def get_node_shape(style: Dict[str, str]) -> str:
     shape = style.get("shape", "").lower()
     if "rhombus" in style or shape == "rhombus":
         return "rhombus"
+    if "cloud" in style or shape == "cloud":
+        return "cloud"
     if "ellipse" in style or shape == "ellipse":
         return "ellipse"
     if shape in ("cylinder", "cylinder3", "datastore"):
@@ -45,8 +47,6 @@ def get_node_shape(style: Dict[str, str]) -> str:
         return "process"
     if shape == "note":
         return "note"
-    if "cloud" in style or shape == "cloud":
-        return "cloud"
     if style.get("rounded") == "1":
         return "rounded"
     return "rect"
