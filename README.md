@@ -42,7 +42,7 @@
 
 ```bash
 sudo apt update
-sudo apt install -y python3-gi python3-cairo gir1.2-pango-1.0 gir1.2-rsvg-2.0 \
+sudo apt install -y python3-gi python3-gi-cairo python3-cairo gir1.2-pango-1.0 gir1.2-rsvg-2.0 \
                     fonts-noto-cjk fonts-dejavu poppler-utils
 ```
 
