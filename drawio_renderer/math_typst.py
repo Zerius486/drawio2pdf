@@ -72,18 +72,25 @@ def _format_typst_font_expr(math_font: str) -> str:
 class TypstMathEngine:
     """Batch-compiled, cached Typst vector math engine for Cairo PDF output."""
 
-    # Optical scale factor so New Computer Modern Math matches CJK sans-serif x-height.
-    OPTICAL_SCALE: float = 1.12
+    # PangoCairo PDFSurface renders set_size(pt) at 96 DPI (4/3 user units/pt)
+    # while Typst compiles pt at 72 DPI (1.0 user unit/pt).
+    PANGO_TO_TYPST_DPI: float = 96.0 / 72.0
+    # Mild optical boost so math matches surrounding CJK/Latin x-height.
+    OPTICAL_SCALE: float = 1.08
+    # Extra visual presence for block/display equations.
+    DISPLAY_SCALE: float = 1.10
 
     def __init__(
         self,
         math_font: Optional[str] = None,
         strict: bool = False,
         optical_scale: float = OPTICAL_SCALE,
+        display_scale: float = DISPLAY_SCALE,
     ):
         self.math_font = math_font
         self.strict = strict
         self.optical_scale = float(optical_scale)
+        self.display_scale = float(display_scale)
         self._typst, self._rsvg = _load_typst_and_rsvg()
         self._cache: Dict[MathSpec, Optional[CompiledMath]] = {}
 
@@ -133,8 +140,14 @@ class TypstMathEngine:
                 eq = f"$ {expr_clean} $"
             else:
                 eq = f"${expr_clean}$"
+            eff_pt = (
+                spec.font_size_pt
+                * self.PANGO_TO_TYPST_DPI
+                * self.optical_scale
+                * (self.display_scale if spec.display else 1.0)
+            )
             body_lines.append(
-                f'#probe({idx}, {spec.font_size_pt * self.optical_scale:.3f}pt, rgb("{col}"), {eq})'
+                f'#probe({idx}, {eff_pt:.3f}pt, rgb("{col}"), {eq})'
             )
 
         return ("\n".join(header_lines + body_lines) + "\n").encode("utf-8")

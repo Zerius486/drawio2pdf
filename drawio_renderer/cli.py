@@ -79,6 +79,7 @@ def _make_renderer(args: argparse.Namespace):
         inline_dollar=args.inline_dollar,
         background=_resolve_bg_arg(args),
         math_scale=args.math_scale,
+        font_scale=args.font_scale,
         line_spacing=args.line_spacing,
         jump_style=args.jump_style,
     )
@@ -152,7 +153,12 @@ def _add_render_options(parser: argparse.ArgumentParser) -> None:
         "--math-scale",
         type=float,
         default=None,
-        help="Optical scale factor for Typst math (default: per preset, typically 1.05-1.12).",
+        help="Optical scale factor for Typst math (default: per preset, typically 1.02-1.08 after 96/72 DPI alignment).",
+    )
+    parser.add_argument(
+        "--font-scale",
+        default="auto",
+        help="Global font scale factor: 'auto' (uniform page-level fit, default) or a positive float such as 1.0 / 1.2.",
     )
     parser.add_argument(
         "--line-spacing",
@@ -195,6 +201,7 @@ def _batch_worker(
         bool,
         str,
         Optional[float],
+        str,
         float,
         Optional[str],
         bool,
@@ -215,6 +222,7 @@ def _batch_worker(
         inline_dollar,
         background,
         math_scale,
+        font_scale,
         line_spacing,
         jump_style,
         do_check,
@@ -236,6 +244,7 @@ def _batch_worker(
             inline_dollar=inline_dollar,
             background=background,
             math_scale=math_scale,
+            font_scale=font_scale,
             line_spacing=line_spacing,
             jump_style=jump_style,
         )
@@ -473,6 +482,7 @@ def main(argv: Optional[List[str]] = None) -> None:
                     args.inline_dollar,
                     bg_arg,
                     args.math_scale,
+                    args.font_scale,
                     args.line_spacing,
                     args.jump_style,
                     args.check,

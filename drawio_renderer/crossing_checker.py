@@ -270,9 +270,9 @@ def _estimate_label_bbox(
     if not lines:
         return None
     try:
-        fs = float(style.get("fontSize", 8.6))
+        fs = float(style.get("fontSize", 9.2))
     except ValueError:
-        fs = 8.6
+        fs = 9.2
     max_w = 0.0
     for line in lines:
         plain = _strip_markup_for_width(line)

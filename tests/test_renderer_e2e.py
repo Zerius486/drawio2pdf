@@ -208,4 +208,46 @@ def test_render_all_font_presets_and_node_overrides(tmp_path: Path, preset_name:
     assert _pdf_has_raster_images(dst) is False
     txt = _pdf_text(dst)
     assert f"字体预设 {preset_name}" in txt
-    assert "高亮词" in txt
+    assert "高亮词" in txt.replace("\n", "")
+
+
+def test_font_scale_auto_vs_dense_vs_fixed(tmp_path: Path):
+    # Spacious diagram should upscale uniformly
+    b_sparse = DrawioBuilder("Sparse", width=800, height=400)
+    b_sparse.add_node("s1", ["<b>模块一</b>", "简短说明文本"], 40, 60, 320, 140)
+    b_sparse.add_node("s2", ["<b>模块二</b>", r"公式 \(x_k = A x_{k-1}\)"], 420, 60, 320, 140)
+    p_sparse = tmp_path / "sparse.drawio"
+    b_sparse.save(str(p_sparse))
+
+    r_auto = DrawioPdfRenderer(math_backend="pango", font_scale="auto")
+    assert r_auto.render(str(p_sparse), str(tmp_path / "sparse.pdf")) is True
+    assert r_auto._last_page_scales[0] >= 1.14
+
+    # Fixed override is honored verbatim
+    r_fixed = DrawioPdfRenderer(math_backend="pango", font_scale=1.2)
+    assert r_fixed.render(str(p_sparse), str(tmp_path / "sparse_fixed.pdf")) is True
+    assert r_fixed._last_page_scales == [1.2]
+
+    # Dense diagram stays close to 1.0 without clipping
+    b_dense = DrawioBuilder("Dense", width=800, height=300)
+    b_dense.add_node(
+        "d1",
+        [
+            "<b>密集卡片</b>",
+            "第一行较长说明文字用于测试自动缩放保护阈值",
+            "第二行较长说明文字确保不会因为放大而溢出裁切",
+            "第三行说明文字继续占用纵向可用高度空间",
+            "第四行说明文字模拟真实紧凑状态机节点",
+        ],
+        40,
+        40,
+        360,
+        130,
+    )
+    p_dense = tmp_path / "dense.drawio"
+    b_dense.save(str(p_dense))
+
+    r_dense = DrawioPdfRenderer(math_backend="pango", font_scale="auto")
+    assert r_dense.render(str(p_dense), str(tmp_path / "dense.pdf")) is True
+    assert r_dense._last_page_scales[0] <= 1.08
+    assert _pdf_has_raster_images(tmp_path / "dense.pdf") is False

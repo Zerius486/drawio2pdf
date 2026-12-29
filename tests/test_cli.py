@@ -203,3 +203,33 @@ def test_cli_convert_with_font_preset_options(tmp_path: Path):
     )
     assert dst.exists() and dst.stat().st_size > 500
     assert "Vector PDF generated" in res.stdout
+
+
+def test_cli_font_scale_options(tmp_path: Path):
+    b = DrawioBuilder("ScaleOpts", width=480, height=240)
+    b.add_node("a", ["<b>缩放测试</b>", "内容"], 40, 50, 260, 120)
+    src = tmp_path / "sopts.drawio"
+    b.save(str(src))
+
+    for mode in ("auto", "1.15"):
+        dst = tmp_path / f"sopts_{mode}.pdf"
+        res = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "drawio_renderer",
+                "convert",
+                str(src),
+                "-o",
+                str(dst),
+                "--font-scale",
+                mode,
+                "--math-backend",
+                "pango",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert dst.exists() and dst.stat().st_size > 500
+        assert "Vector PDF generated" in res.stdout

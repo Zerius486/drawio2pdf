@@ -22,7 +22,7 @@ import math
 import re
 import sys
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import cairo
 import gi
@@ -490,6 +490,7 @@ class DrawioPdfRenderer:
         inline_dollar: bool = False,
         background: str = "auto",
         math_scale: Optional[float] = None,
+        font_scale: Union[float, str] = "auto",
         line_spacing: float = 1.0,
         jump_style: Optional[str] = None,
     ):
@@ -501,6 +502,23 @@ class DrawioPdfRenderer:
             raise ValueError(
                 f"Invalid jump_style {jump_style!r}; expected None, 'none', 'arc', or 'gap'"
             )
+        if isinstance(font_scale, str) and font_scale.strip().lower() == "auto":
+            self.font_scale_mode = "auto"
+            self.font_scale_fixed = 1.0
+        else:
+            try:
+                fs_val = float(font_scale)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Invalid font_scale {font_scale!r}; expected 'auto' or a float in [0.4, 3.0]"
+                ) from exc
+            if not (0.4 <= fs_val <= 3.0):
+                raise ValueError(
+                    f"Invalid font_scale {fs_val!r}; expected 'auto' or a float in [0.4, 3.0]"
+                )
+            self.font_scale_mode = "fixed"
+            self.font_scale_fixed = fs_val
+        self._last_page_scales: List[float] = []
         preset = get_font_preset(font_preset)
         installed = list_installed_fonts()
 
@@ -655,6 +673,7 @@ class DrawioPdfRenderer:
         else:
             surface = cairo.PDFSurface(output_pdf_path, init_w, init_h)
         cr = cairo.Context(surface)
+        self._last_page_scales = []
 
         for out_idx, page_idx in enumerate(selected_indices):
             page = diagram.pages[page_idx]
@@ -675,8 +694,10 @@ class DrawioPdfRenderer:
 
             if not is_svg:
                 surface.set_size(page_w, page_h)
+            page_scale = self._compute_page_font_scale(cr, page)
+            self._last_page_scales.append(page_scale)
             if self._typst_engine is not None:
-                self._precompile_page_math(page)
+                self._precompile_page_math(page, page_scale=page_scale)
 
             cr.save()
             bg_col = self._resolve_background(page)
@@ -686,13 +707,13 @@ class DrawioPdfRenderer:
             cr.translate(offset_x, offset_y)
 
             # Layer 1: Swimlanes
-            self._render_swimlanes(cr, page)
+            self._render_swimlanes(cr, page, page_scale=page_scale)
             # Layer 2: Edge strokes and arrowheads (under node cards)
             self._render_edge_paths(cr, resolved_edges)
             # Layer 3: Node cards and free text
-            self._render_nodes(cr, page)
+            self._render_nodes(cr, page, page_scale=page_scale)
             # Layer 4: Edge labels (always readable on top of nodes)
-            self._render_edge_labels(cr, resolved_edges)
+            self._render_edge_labels(cr, resolved_edges, page_scale=page_scale)
             # Layer 5: Optional diagnostic overlay
             if debug_issues:
                 page_issues = [
@@ -754,12 +775,156 @@ class DrawioPdfRenderer:
                     )
                 )
 
-    def _precompile_page_math(self, page: DiagramPage) -> None:
+    def _scale_secondary(
+        self, page_scale: float, factor: float, cap: Optional[float] = None
+    ) -> float:
+        if self.font_scale_mode == "fixed":
+            return page_scale
+        val = 1.0 + factor * (page_scale - 1.0)
+        return min(val, cap) if cap is not None else val
+
+    def _resolve_swimlane_font_size(
+        self, style: Dict[str, str], start_size: float, page_scale: float
+    ) -> float:
+        explicit_fs = _parse_float(style.get("fontSize"), 0.0) or None
+        if explicit_fs is not None:
+            return (
+                explicit_fs * self.font_scale_fixed
+                if self.font_scale_mode == "fixed"
+                else explicit_fs
+            )
+        scaled = 11.5 * self._scale_secondary(page_scale, 1.0, cap=1.25)
+        return min(scaled, max(8.0, start_size * 0.48))
+
+    def _resolve_edge_label_font_size(
+        self, style: Dict[str, str], page_scale: float
+    ) -> float:
+        explicit_fs = _parse_float(style.get("fontSize"), 0.0) or None
+        if explicit_fs is not None:
+            return (
+                explicit_fs * self.font_scale_fixed
+                if self.font_scale_mode == "fixed"
+                else explicit_fs
+            )
+        return 9.2 * self._scale_secondary(page_scale, 0.65, cap=1.22)
+
+    def _resolve_text_node_font_size(
+        self, idx: int, explicit_fs: Optional[float], page_scale: float
+    ) -> float:
+        if explicit_fs is not None:
+            return (
+                explicit_fs * self.font_scale_fixed
+                if self.font_scale_mode == "fixed"
+                else explicit_fs
+            )
+        base = 18.0 if idx == 0 else 11.2
+        return base * self._scale_secondary(page_scale, 0.6)
+
+    def _node_padding_and_avail(
+        self, shape: str, style: Dict[str, str], w: float, h: float
+    ) -> Tuple[float, float, float, float, float, float]:
+        global_sp = _parse_float(style.get("spacing"), 0.0)
+        default_px = (
+            12.0
+            if shape not in ("rhombus", "ellipse", "triangle", "hexagon", "cloud")
+            else max(10.0, w * 0.16)
+        )
+        pad_l = _parse_float(style.get("spacingLeft"), default_px) + global_sp
+        pad_r = _parse_float(style.get("spacingRight"), default_px) + global_sp
+        pad_t = _parse_float(style.get("spacingTop"), 7.0) + global_sp
+        pad_b = _parse_float(style.get("spacingBottom"), 7.0) + global_sp
+        if shape == "process":
+            bar = min(w * 0.14, _parse_float(style.get("size"), 12.0))
+            pad_l = max(pad_l, bar + 6.0)
+            pad_r = max(pad_r, bar + 6.0)
+        elif shape in ("hexagon", "trapezoid"):
+            raw_sz = _parse_float(style.get("size"), 0.18)
+            inset = min(0.4 * w, raw_sz * w if raw_sz <= 1.0 else raw_sz)
+            pad_l = max(pad_l, inset + 4.0)
+            pad_r = max(pad_r, inset + 4.0)
+        elif shape == "parallelogram":
+            skew = min(w * 0.2, _parse_float(style.get("size"), 20.0))
+            pad_l = max(pad_l, skew + 4.0)
+            pad_r = max(pad_r, skew + 4.0)
+        avail_w = max(24.0, w - pad_l - pad_r)
+        avail_h = max(16.0, h - pad_t - pad_b)
+        return (pad_l, pad_r, pad_t, pad_b, avail_w, avail_h)
+
+    def _compute_page_font_scale(self, cr: Any, page: DiagramPage) -> float:
+        if self.font_scale_mode == "fixed":
+            return self.font_scale_fixed
+
+        candidates: List[Tuple[CellNode, str, List[str], float, float]] = []
+        for node in page.normal_cells:
+            shape = get_node_shape(node.style)
+            if shape == "text" or "fontSize" in node.style:
+                continue
+            x, y, w, h = node.bbox
+            if w < 70.0 or h < 40.0:
+                continue
+            lines = split_rich_lines(node.value)
+            if not lines:
+                continue
+            _pl, _pr, _pt, _pb, avail_w, avail_h = self._node_padding_and_avail(
+                shape, node.style, w, h
+            )
+            candidates.append((node, shape, lines, avail_w, avail_h))
+
+        if not candidates:
+            return 1.0
+
+        tall_tokens = (
+            r"\begin{cases}",
+            r"\begin{bmatrix}",
+            r"\begin{pmatrix}",
+            r"\frac",
+            r"\sum",
+            r"\int",
+        )
+        max_overflow = int(len(candidates) * 0.08)
+        for cand_s in (1.38, 1.32, 1.26, 1.20, 1.14, 1.08, 1.0):
+            overflow_count = 0
+            line_gap = 4.0 * cand_s * self.line_spacing
+            for node, shape, lines, avail_w, avail_h in candidates:
+                _preps, heights, extra_pads = self._build_node_line_specs(
+                    cr,
+                    lines,
+                    shape,
+                    node.style,
+                    avail_w,
+                    font_scale=1.0,
+                    page_scale=cand_s,
+                    use_typst=False,
+                )
+                est_heights: List[float] = []
+                for rl, lh in zip(lines, heights):
+                    if is_pure_display_math(rl, inline_dollar=self.inline_dollar):
+                        mult = 2.3 if any(tok in rl for tok in tall_tokens) else 1.4
+                        est_heights.append(lh * mult)
+                    else:
+                        est_heights.append(lh)
+                total_h = (
+                    sum(est_heights)
+                    + sum(2.0 * ep for ep in extra_pads)
+                    + line_gap * max(0, len(est_heights) - 1)
+                )
+                if total_h > avail_h * 0.86:
+                    overflow_count += 1
+                    if overflow_count > max_overflow:
+                        break
+            if overflow_count <= max_overflow:
+                return cand_s
+        return 1.0
+
+    def _precompile_page_math(self, page: DiagramPage, page_scale: float = 1.0) -> None:
         assert self._typst_engine is not None
         specs: List[MathSpec] = []
 
         for lane in page.swimlanes:
-            fsize = _parse_float(lane.style.get("fontSize"), 11.0)
+            is_vertical = lane.style.get("horizontal", "1") == "0"
+            _, _, lw, lh = lane.bbox
+            start_size = min(_parse_float(lane.style.get("startSize"), 30.0), lw if is_vertical else lh)
+            fsize = self._resolve_swimlane_font_size(lane.style, start_size, page_scale)
             col = parse_color_rgba(lane.style.get("fontColor"), default=(1.0, 1.0, 1.0, 1.0))
             col_hex = _rgba_to_hex(col or (1.0, 1.0, 1.0, 1.0))
             for line in split_rich_lines(lane.value):
@@ -770,34 +935,33 @@ class DrawioPdfRenderer:
             lines = split_rich_lines(node.value)
             if not lines:
                 continue
+            explicit_fs = _parse_float(node.style.get("fontSize"), 0.0) or None
             if shape == "text":
-                base_fs = _parse_float(node.style.get("fontSize"), 16.5)
                 for idx, line in enumerate(lines):
-                    fs = base_fs if idx == 0 else _parse_float(node.style.get("fontSize"), 10.5)
+                    fs = self._resolve_text_node_font_size(idx, explicit_fs, page_scale)
                     col_hex = _rgba_to_hex(
                         parse_color_rgba(node.style.get("fontColor"), default=None)
                         or ((0.059, 0.090, 0.165, 1.0) if idx == 0 else (0.278, 0.333, 0.412, 1.0))
                     )
                     self._collect_specs_from_line(line, fs, col_hex, specs)
             else:
-                explicit_fs = _parse_float(node.style.get("fontSize"), 0.0) or None
                 explicit_fc = parse_color_rgba(node.style.get("fontColor"), default=None)
                 for idx, line in enumerate(lines):
                     is_bold = is_whole_line_bold(line)
                     fs, col_hex = self._resolve_node_line_typography(
-                        idx, is_bold, explicit_fs, explicit_fc
+                        idx, is_bold, explicit_fs, explicit_fc, page_scale=page_scale
                     )
                     self._collect_specs_from_line(line, fs, col_hex, specs)
 
         for edge in page.edges:
             if edge.value:
-                fs = _parse_float(edge.style.get("fontSize"), 8.6)
+                fs = self._resolve_edge_label_font_size(edge.style, page_scale)
                 fc = parse_color_rgba(edge.style.get("fontColor"), default=(0.118, 0.161, 0.231, 1.0))
                 col_hex = _rgba_to_hex(fc or (0.118, 0.161, 0.231, 1.0))
                 for line in split_rich_lines(edge.value):
                     self._collect_specs_from_line(line, fs, col_hex, specs)
             for lbl in edge.labels:
-                fs = _parse_float(lbl.style.get("fontSize"), 8.6)
+                fs = self._resolve_edge_label_font_size(lbl.style, page_scale)
                 fc = parse_color_rgba(lbl.style.get("fontColor"), default=(0.118, 0.161, 0.231, 1.0))
                 col_hex = _rgba_to_hex(fc or (0.118, 0.161, 0.231, 1.0))
                 for line in split_rich_lines(lbl.value):
@@ -812,15 +976,29 @@ class DrawioPdfRenderer:
         is_bold: bool,
         explicit_fs: Optional[float],
         explicit_fc: Optional[RGBA],
+        page_scale: float = 1.0,
     ) -> Tuple[float, str]:
+        scale = self.font_scale_fixed if self.font_scale_mode == "fixed" else page_scale
         if idx == 0 and is_bold:
-            fs = explicit_fs if explicit_fs else 10.2
+            fs = (
+                (explicit_fs * self.font_scale_fixed if self.font_scale_mode == "fixed" else explicit_fs)
+                if explicit_fs
+                else 10.5 * scale
+            )
             col_hex = _rgba_to_hex(explicit_fc) if explicit_fc else "#0F172A"
         elif is_bold:
-            fs = explicit_fs if explicit_fs else 9.2
+            fs = (
+                (explicit_fs * self.font_scale_fixed if self.font_scale_mode == "fixed" else explicit_fs)
+                if explicit_fs
+                else 9.6 * scale
+            )
             col_hex = _rgba_to_hex(explicit_fc) if explicit_fc else "#1E293B"
         else:
-            fs = explicit_fs if explicit_fs else 8.8
+            fs = (
+                (explicit_fs * self.font_scale_fixed if self.font_scale_mode == "fixed" else explicit_fs)
+                if explicit_fs
+                else 9.2 * scale
+            )
             col_hex = _rgba_to_hex(explicit_fc) if explicit_fc else "#334155"
         return (fs, col_hex)
 
@@ -842,6 +1020,7 @@ class DrawioPdfRenderer:
         align: Pango.Alignment = Pango.Alignment.LEFT,
         width_pt: Optional[float] = None,
         hanging_indent_pt: float = 0.0,
+        use_typst: bool = True,
     ) -> _PreparedLayout:
         layout = PangoCairo.create_layout(cr)
         layout.set_font_description(
@@ -862,7 +1041,7 @@ class DrawioPdfRenderer:
         for line_idx, line in enumerate(lines):
             if line_idx > 0:
                 markup_parts.append("\n")
-            if self._typst_engine is None:
+            if self._typst_engine is None or not use_typst:
                 markup_parts.append(
                     latex_to_pango_markup(
                         line,
@@ -985,7 +1164,7 @@ class DrawioPdfRenderer:
     # Layer 1: Swimlanes (Horizontal & Vertical)
     # ------------------------------------------------------------------
 
-    def _render_swimlanes(self, cr: Any, page: DiagramPage) -> None:
+    def _render_swimlanes(self, cr: Any, page: DiagramPage, page_scale: float = 1.0) -> None:
         for node in page.swimlanes:
             x, y, w, h = node.bbox
             style = node.style
@@ -1033,7 +1212,7 @@ class DrawioPdfRenderer:
             lines = split_rich_lines(node.value)
             if not lines:
                 continue
-            fsize = _parse_float(style.get("fontSize"), 11.0)
+            fsize = self._resolve_swimlane_font_size(style, start_size, page_scale)
             font_col = parse_color_rgba(style.get("fontColor"), default=(1.0, 1.0, 1.0, 1.0))
             col_hex = _rgba_to_hex(font_col or (1.0, 1.0, 1.0, 1.0))
             fstyle = int(_parse_float(style.get("fontStyle"), 1.0))
@@ -1261,7 +1440,7 @@ class DrawioPdfRenderer:
     # Layer 3: Nodes
     # ------------------------------------------------------------------
 
-    def _render_nodes(self, cr: Any, page: DiagramPage) -> None:
+    def _render_nodes(self, cr: Any, page: DiagramPage, page_scale: float = 1.0) -> None:
         for node in page.normal_cells:
             x, y, w, h = node.bbox
             if w <= 0 and h <= 0:
@@ -1279,7 +1458,7 @@ class DrawioPdfRenderer:
                 cr.translate(-cx, -cy)
 
             if shape == "text":
-                self._render_text_node(cr, node, x, y, w, h)
+                self._render_text_node(cr, node, x, y, w, h, page_scale=page_scale)
                 cr.restore()
                 continue
 
@@ -1349,11 +1528,18 @@ class DrawioPdfRenderer:
                     cr.set_line_width(stroke_w)
                     cr.stroke()
 
-            self._render_node_text(cr, node, shape, x, y, w, h)
+            self._render_node_text(cr, node, shape, x, y, w, h, page_scale=page_scale)
             cr.restore()
 
     def _render_text_node(
-        self, cr: Any, node: CellNode, x: float, y: float, w: float, h: float
+        self,
+        cr: Any,
+        node: CellNode,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        page_scale: float = 1.0,
     ) -> None:
         lines = split_rich_lines(node.value)
         if not lines:
@@ -1368,34 +1554,45 @@ class DrawioPdfRenderer:
         explicit_fc = parse_color_rgba(style.get("fontColor"), default=None)
         fstyle = int(_parse_float(style.get("fontStyle"), 0.0))
 
-        preps: List[_PreparedLayout] = []
-        for idx, line in enumerate(lines):
-            if idx == 0:
-                fs = explicit_fs or 16.5
-                weight = "Bold" if (explicit_fs is None or fstyle & 1 or "<b>" in line.lower()) else "Regular"
-                col_hex = _rgba_to_hex(explicit_fc) if explicit_fc else "#0F172A"
-            else:
-                fs = explicit_fs or 10.5
-                weight = "Bold" if (fstyle & 1) else "Regular"
-                col_hex = _rgba_to_hex(explicit_fc) if explicit_fc else "#475569"
-            preps.append(
-                self._prepare_line_layout(
-                    cr,
-                    [line],
-                    font_size_pt=fs,
-                    weight=weight,
-                    color_hex=col_hex,
-                    italic=bool(fstyle & 2),
-                    underline=bool(fstyle & 4),
-                    strikethrough=bool(fstyle & 8),
-                    font_family=self._resolve_element_font(style, is_heading=(idx == 0)),
-                    align=align,
-                    width_pt=w,
+        def build_preps(shrink: float) -> List[_PreparedLayout]:
+            out: List[_PreparedLayout] = []
+            for idx, line in enumerate(lines):
+                fs = self._resolve_text_node_font_size(idx, explicit_fs, page_scale) * shrink
+                if idx == 0:
+                    weight = (
+                        "Bold"
+                        if (explicit_fs is None or fstyle & 1 or "<b>" in line.lower())
+                        else "Regular"
+                    )
+                    col_hex = _rgba_to_hex(explicit_fc) if explicit_fc else "#0F172A"
+                else:
+                    weight = "Bold" if (fstyle & 1) else "Regular"
+                    col_hex = _rgba_to_hex(explicit_fc) if explicit_fc else "#475569"
+                out.append(
+                    self._prepare_line_layout(
+                        cr,
+                        [line],
+                        font_size_pt=fs,
+                        weight=weight,
+                        color_hex=col_hex,
+                        italic=bool(fstyle & 2),
+                        underline=bool(fstyle & 4),
+                        strikethrough=bool(fstyle & 8),
+                        font_family=self._resolve_element_font(style, is_heading=(idx == 0)),
+                        align=align,
+                        width_pt=w,
+                    )
                 )
-            )
+            return out
 
-        gap = 4.0 * self.line_spacing
+        gap = 4.0 * page_scale * self.line_spacing
+        preps = build_preps(1.0)
         total_h = sum(p.height for p in preps) + gap * max(0, len(preps) - 1)
+        if h > 0 and total_h > h + 2.0:
+            shrink = max(0.78, h / total_h)
+            gap = max(1.5 * min(1.0, self.line_spacing), gap * shrink)
+            preps = build_preps(shrink)
+            total_h = sum(p.height for p in preps) + gap * max(0, len(preps) - 1)
         valign = style.get("verticalAlign", "middle").lower()
         if valign == "top":
             curr_y = y + 4.0
@@ -1433,6 +1630,8 @@ class DrawioPdfRenderer:
         style: Dict[str, str],
         avail_w: float,
         font_scale: float,
+        page_scale: float = 1.0,
+        use_typst: bool = True,
     ) -> Tuple[List[_PreparedLayout], List[float], List[float]]:
         align_name = style.get("align", "center").lower()
         base_align = {
@@ -1455,7 +1654,7 @@ class DrawioPdfRenderer:
             pure_display = is_pure_display_math(rl, inline_dollar=self.inline_dollar)
             whole_bold = bool(fstyle & 1) or is_whole_line_bold(rl)
             fs, col_hex = self._resolve_node_line_typography(
-                idx, whole_bold, explicit_fs, explicit_fc
+                idx, whole_bold, explicit_fs, explicit_fc, page_scale=page_scale
             )
             fs *= font_scale
             weight = "Bold" if whole_bold else "Regular"
@@ -1487,6 +1686,7 @@ class DrawioPdfRenderer:
                 align=line_align,
                 width_pt=avail_w,
                 hanging_indent_pt=hang_pt,
+                use_typst=use_typst,
             )
             preps.append(prep)
             heights.append(max(11.0 * font_scale, prep.height))
@@ -1494,7 +1694,15 @@ class DrawioPdfRenderer:
         return (preps, heights, extra_pads)
 
     def _render_node_text(
-        self, cr: Any, node: CellNode, shape: str, x: float, y: float, w: float, h: float
+        self,
+        cr: Any,
+        node: CellNode,
+        shape: str,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        page_scale: float = 1.0,
     ) -> None:
         raw_lines = split_rich_lines(node.value)
         if not raw_lines:
@@ -1502,31 +1710,13 @@ class DrawioPdfRenderer:
         style = node.style
         valign = style.get("verticalAlign", "middle").lower()
 
-        global_sp = _parse_float(style.get("spacing"), 0.0)
-        default_px = 12.0 if shape not in ("rhombus", "ellipse", "triangle", "hexagon", "cloud") else max(10.0, w * 0.16)
-        pad_l = _parse_float(style.get("spacingLeft"), default_px) + global_sp
-        pad_r = _parse_float(style.get("spacingRight"), default_px) + global_sp
-        pad_t = _parse_float(style.get("spacingTop"), 7.0) + global_sp
-        pad_b = _parse_float(style.get("spacingBottom"), 7.0) + global_sp
-        if shape == "process":
-            bar = min(w * 0.14, _parse_float(style.get("size"), 12.0))
-            pad_l = max(pad_l, bar + 6.0)
-            pad_r = max(pad_r, bar + 6.0)
-        elif shape in ("hexagon", "trapezoid"):
-            raw_sz = _parse_float(style.get("size"), 0.18)
-            inset = min(0.4 * w, raw_sz * w if raw_sz <= 1.0 else raw_sz)
-            pad_l = max(pad_l, inset + 4.0)
-            pad_r = max(pad_r, inset + 4.0)
-        elif shape == "parallelogram":
-            skew = min(w * 0.2, _parse_float(style.get("size"), 20.0))
-            pad_l = max(pad_l, skew + 4.0)
-            pad_r = max(pad_r, skew + 4.0)
-        avail_w = max(24.0, w - pad_l - pad_r)
-        avail_h = max(16.0, h - pad_t - pad_b)
-        line_gap = 3.5 * self.line_spacing
+        pad_l, _pad_r, pad_t, pad_b, avail_w, avail_h = self._node_padding_and_avail(
+            shape, style, w, h
+        )
+        line_gap = 4.0 * page_scale * self.line_spacing
 
         preps, heights, extra_pads = self._build_node_line_specs(
-            cr, raw_lines, shape, style, avail_w, font_scale=1.0
+            cr, raw_lines, shape, style, avail_w, font_scale=1.0, page_scale=page_scale
         )
         total_text_h = (
             sum(heights)
@@ -1534,7 +1724,7 @@ class DrawioPdfRenderer:
             + line_gap * max(0, len(heights) - 1)
         )
 
-        # Anti-overflow: first tighten line spacing, then gently scale font down to 0.78x.
+        # Anti-overflow: first tighten line spacing, then gently scale font down to 0.72x.
         if total_text_h > avail_h + 2.0:
             if len(heights) > 1:
                 excess = total_text_h - avail_h
@@ -1545,15 +1735,38 @@ class DrawioPdfRenderer:
                     + line_gap * max(0, len(heights) - 1)
                 )
             if total_text_h > avail_h + 2.0:
-                font_scale = max(0.78, avail_h / total_text_h)
+                local_scale = max(0.72, avail_h / total_text_h)
                 preps, heights, extra_pads = self._build_node_line_specs(
-                    cr, raw_lines, shape, style, avail_w, font_scale=font_scale
+                    cr,
+                    raw_lines,
+                    shape,
+                    style,
+                    avail_w,
+                    font_scale=local_scale,
+                    page_scale=page_scale,
                 )
                 total_text_h = (
                     sum(heights)
                     + sum(2.0 * ep for ep in extra_pads)
                     + line_gap * max(0, len(heights) - 1)
                 )
+                # Second pass in case re-wrapping kept total height above avail_h
+                if total_text_h > avail_h + 2.0 and local_scale > 0.72:
+                    local_scale = max(0.72, local_scale * (avail_h / total_text_h))
+                    preps, heights, extra_pads = self._build_node_line_specs(
+                        cr,
+                        raw_lines,
+                        shape,
+                        style,
+                        avail_w,
+                        font_scale=local_scale,
+                        page_scale=page_scale,
+                    )
+                    total_text_h = (
+                        sum(heights)
+                        + sum(2.0 * ep for ep in extra_pads)
+                        + line_gap * max(0, len(heights) - 1)
+                    )
 
         if valign == "top":
             curr_y = y + pad_t
@@ -1577,6 +1790,7 @@ class DrawioPdfRenderer:
         self,
         cr: Any,
         resolved_edges: List[Tuple[CellEdge, List[Point], bool]],
+        page_scale: float = 1.0,
     ) -> None:
         for edge, poly, _is_curved in resolved_edges:
             if len(poly) < 2:
@@ -1585,14 +1799,18 @@ class DrawioPdfRenderer:
             opacity = _parse_opacity(edge.style, "opacity", 1.0)
 
             if edge.value:
-                self._draw_label_pill(cr, edge.value, edge.style, stroke_col, poly, None, opacity)
+                self._draw_label_pill(
+                    cr, edge.value, edge.style, stroke_col, poly, None, opacity, page_scale=page_scale
+                )
 
             for lbl in edge.labels:
                 if lbl.value:
                     lbl_stroke = parse_color_rgba(
                         lbl.style.get("labelBorderColor"), default=stroke_col
                     )
-                    self._draw_label_pill(cr, lbl.value, lbl.style, lbl_stroke, poly, lbl, opacity)
+                    self._draw_label_pill(
+                        cr, lbl.value, lbl.style, lbl_stroke, poly, lbl, opacity, page_scale=page_scale
+                    )
 
     def _draw_label_pill(
         self,
@@ -1603,11 +1821,12 @@ class DrawioPdfRenderer:
         poly: List[Point],
         label_node: Optional[CellNode],
         opacity: float,
+        page_scale: float = 1.0,
     ) -> None:
         lines = split_rich_lines(value)
         if not lines:
             return
-        fs = _parse_float(style.get("fontSize"), 8.6)
+        fs = self._resolve_edge_label_font_size(style, page_scale)
         fc = parse_color_rgba(style.get("fontColor"), default=(0.118, 0.161, 0.231, 1.0))
         col_hex = _rgba_to_hex(fc or (0.118, 0.161, 0.231, 1.0))
         fstyle = int(_parse_float(style.get("fontStyle"), 1.0))

@@ -20,7 +20,7 @@ class FontPreset:
     code_font: str
     math_font_typst: Optional[str]
     math_font_pango: str
-    math_scale: float = 1.12
+    math_scale: float = 1.08
 
 
 FONT_PRESETS: Dict[str, FontPreset] = {
@@ -32,7 +32,7 @@ FONT_PRESETS: Dict[str, FontPreset] = {
         code_font="JetBrains Mono, Noto Sans Mono, DejaVu Sans Mono",
         math_font_typst=None,
         math_font_pango="DejaVu Serif",
-        math_scale=1.12,
+        math_scale=1.08,
     ),
     "academic": FontPreset(
         name="academic",
@@ -42,7 +42,7 @@ FONT_PRESETS: Dict[str, FontPreset] = {
         code_font="JetBrains Mono, DejaVu Sans Mono",
         math_font_typst="Libertinus Math",
         math_font_pango="Libertinus Serif",
-        math_scale=1.10,
+        math_scale=1.05,
     ),
     "ieee": FontPreset(
         name="ieee",
@@ -52,7 +52,7 @@ FONT_PRESETS: Dict[str, FontPreset] = {
         code_font="DejaVu Sans Mono",
         math_font_typst="TeX Gyre Termes Math",
         math_font_pango="TeX Gyre Termes",
-        math_scale=1.08,
+        math_scale=1.04,
     ),
     "serif": FontPreset(
         name="serif",
@@ -62,7 +62,7 @@ FONT_PRESETS: Dict[str, FontPreset] = {
         code_font="JetBrains Mono, DejaVu Sans Mono",
         math_font_typst="STIX Two Math",
         math_font_pango="STIX Two Text",
-        math_scale=1.10,
+        math_scale=1.05,
     ),
     "handwriting": FontPreset(
         name="handwriting",
@@ -72,7 +72,7 @@ FONT_PRESETS: Dict[str, FontPreset] = {
         code_font="JetBrains Mono, DejaVu Sans Mono",
         math_font_typst="Libertinus Math",
         math_font_pango="DejaVu Serif",
-        math_scale=1.08,
+        math_scale=1.04,
     ),
     "mono": FontPreset(
         name="mono",
@@ -82,7 +82,7 @@ FONT_PRESETS: Dict[str, FontPreset] = {
         code_font="JetBrains Mono, DejaVu Sans Mono",
         math_font_typst="DejaVu Math TeX Gyre",
         math_font_pango="DejaVu Sans Mono",
-        math_scale=1.05,
+        math_scale=1.02,
     ),
 }
 

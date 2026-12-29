@@ -78,3 +78,16 @@ def test_typst_math_font_fallback_list():
     engine.compile_batch([sp])
     cm = engine.get(sp)
     assert cm is not None and cm.width_pt > 1.0
+
+
+def test_typst_dpi_calibration_and_display_scale():
+    engine = TypstMathEngine(strict=True)
+    inline_h = MathSpec(r"H", 10.5, "#0F172A", False)
+    display_h = MathSpec(r"H", 10.5, "#0F172A", True)
+    engine.compile_batch([inline_h, display_h])
+    cm_in = engine.get(inline_h)
+    cm_disp = engine.get(display_h)
+    assert cm_in is not None and cm_disp is not None
+    # With 96/72 DPI calibration, 10.5pt Typst 'H' matches PangoCairo (~10pt ink height)
+    assert cm_in.height_pt >= 9.0
+    assert cm_disp.height_pt > cm_in.height_pt * 1.05
